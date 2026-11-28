@@ -242,6 +242,13 @@ pub(super) fn at_creation(
     shaders: &[Arc<super::Shader>],
     state: Option<&super::host::GraphicsState>,
 ) {
+    // Never compile host pipelines synchronously on GTA VI's tiny-stack title worker
+    // threads (causes `thread '<unknown>' has overflowed its stack` during boot);
+    // `make::early()` / `make.rs` already restores and saves `.pso` files through
+    // `prepared::restoring()` on 8 MiB stack worker threads.
+    if !crate::switch::on("VICTORY_PREPARE_AT_CREATION") {
+        return;
+    }
     if !enabled() || shaders.is_empty() {
         return;
     }

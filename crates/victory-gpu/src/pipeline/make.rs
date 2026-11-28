@@ -113,7 +113,7 @@ static BAD_KEYS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(N
 fn bad_keys<R>(f: impl FnOnce(&mut std::collections::HashSet<String>) -> R) -> R {
     let mut keys = BAD_KEYS.lock().unwrap_or_else(|e| e.into_inner());
     let keys = keys.get_or_insert_with(|| {
-        if super::prepared::enabled() || std::env::var_os("VICTORY_WARM_BAD").is_some_and(|v| v == "0") {
+        if std::env::var_os("VICTORY_WARM_BAD").is_some_and(|v| v == "0") {
             return Default::default();
         }
         let listed = super::library::folder()
@@ -810,6 +810,7 @@ fn spawn_worker(screens_only: bool) -> bool {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let spawned = std::thread::Builder::new()
         .name(format!("victory-pipelines-{slot}"))
+        .stack_size(8 << 20)
         .spawn(move || {
             WORKER_SLOT.set(slot);
             // Below the title's own threads (loading, recording),
