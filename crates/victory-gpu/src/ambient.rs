@@ -53,6 +53,10 @@ pub(crate) enum Role {
     Air,
     Miss,
     ScreenHits,
+    /// Clamps opaque temporal reflection history (`CS_UpdateHistory`).
+    Reflected,
+    /// Clamps see-through/glass sky-probe reflections (`CS_DeferredFallbacksAlpha_SkyProbe`).
+    ReflectedAlpha,
 }
 
 /// The program's part in this, by its name in the container.
@@ -70,6 +74,10 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Radiance)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume") {
         Some(Role::Air)
+    } else if has(b"CS_DeferredFallbacksAlpha_SkyProbe") {
+        Some(Role::ReflectedAlpha)
+    } else if has(b"CS_UpdateHistory") {
+        Some(Role::Reflected)
     } else {
         None
     }
@@ -86,6 +94,8 @@ pub(crate) const AIR: (u8, u32) = (1, 32);
 pub(crate) const MISS_LIGHT: (u8, u32) = (1, 104);
 pub(crate) const HIT_LIGHT: (u8, u32) = (1, 128);
 pub(crate) const HIT_DEPTH: (u8, u32) = (0, 448);
+pub(crate) const REFLECTIONS: (u8, u32) = (1, 40);
+pub(crate) const REFLECTIONS_ALPHA: (u8, u32) = (1, 48);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Set {
@@ -170,11 +180,24 @@ fn air() -> f32 {
     })
 }
 
+fn reflect_cap() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        let set = std::env::var("VICTORY_AMBIENT_REFLECT").unwrap_or_default();
+        set.trim().parse().ok().filter(|v: &f32| v.is_finite() && *v > 0.0).unwrap_or(0.0)
+    })
+}
+
+fn reflect_see_through() -> bool {
+    static SET: OnceLock<bool> = OnceLock::new();
+    *SET.get_or_init(|| crate::switch::on("VICTORY_REFLECT_SEE_THROUGH"))
+}
+
 pub(crate) fn specular() -> Option<(f32, f32)> {
     static SET: OnceLock<Option<(f32, f32)>> = OnceLock::new();
     if crate::pipeline::builder_runs() { return None; }
     *SET.get_or_init(|| {
-        let value = std::env::var("VICTORY_AMBIENT_SPECULAR").or_else(|_| std::env::var("VICTORY_AMBIENT_REFLECT")).unwrap_or_else(|_| "1".into());
+        let value = std::env::var("VICTORY_AMBIENT_SPECULAR").unwrap_or_else(|_| "1".into());
         let mut parts = value.split(',').map(|v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
         Some((parts.next().flatten().filter(|v| *v > 0.0)?, parts.next().flatten().unwrap_or(0.0).clamp(0.0, 1.0)))
     })
@@ -398,7 +421,7 @@ void clear_air(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef RAISE
+#if defined(RAISE) || defined(HOLD)
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
     return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
@@ -411,6 +434,53 @@ uint pack(float3 c) {
     if (top * scale >= 511.5) { e = min(e + 1, 31); scale = exp2(float(24 - e)); }
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
+}
+#endif
+
+bool is_garbage_probe(float3 c) {
+    // Reject magenta, neon-green, and electric-blue corrupted RT probe texels on AMD.
+    if (c.g < 0.5 * min(c.r, c.b) && max(c.r, c.b) > 0.02) return true;
+    if (c.g > 1.8 * max(c.r, c.b) && c.g > 0.05) return true;
+    if (c.b > 2.5 * c.g && c.b > c.r && c.b > 0.02) return true;
+    return false;
+}
+
+#ifdef HOLD
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void hold(uint3 at : SV_DispatchThreadID) {
+    uint w, h;
+    light.GetDimensions(w, h);
+    if (at.x >= w || at.y >= h) return;
+    float cap = max(air * dot(cells[CELLS].rgb, LUMA), 1e-6);
+    float3 c = unpack(light[at.xy]);
+    c = (any(isnan(c)) || any(isinf(c))) ? 0.0 : max(c, 0.0);
+    if (is_garbage_probe(c)) c = 0.0;
+    float cmax = max(c.r, max(c.g, c.b));
+    float cmin = min(c.r, min(c.g, c.b));
+    if (cmax > 6.0 * cap && cmin < 0.05 * cmax) c = 0.0;
+    float has = max(dot(c, LUMA), 0.0);
+    light[at.xy] = pack(c / (1.0 + has / cap));
+}
+#endif
+
+#ifdef HOLDF
+RWTexture2D<float3> reflected_f : register(u0);
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void hold_f(uint3 at : SV_DispatchThreadID) {
+    uint w, h;
+    reflected_f.GetDimensions(w, h);
+    if (at.x >= w || at.y >= h) return;
+    float cap = max(air * dot(cells[CELLS].rgb, LUMA), 1e-6);
+    float3 c = reflected_f[at.xy];
+    c = (any(isnan(c)) || any(isinf(c))) ? 0.0 : max(c, 0.0);
+    if (is_garbage_probe(c)) c = 0.0;
+    float cmax = max(c.r, max(c.g, c.b));
+    float cmin = min(c.r, min(c.g, c.b));
+    if (cmax > 6.0 * cap && cmin < 0.05 * cmax) c = 0.0;
+    float has = max(dot(c, LUMA), 0.0);
+    reflected_f[at.xy] = c / (1.0 + has / cap);
 }
 #endif
 
@@ -460,9 +530,8 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     if (f_luma > 16.0) found *= 16.0 / f_luma;
     float3 was = reflected[at.xy];
     was = any(isnan(was)) || any(isinf(was)) ? 0.0 : max(was, 0.0);
-    // Reject uninitialized/corrupted magenta or green reflection probes.
-    if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
-    if (was.g > 1.8 * max(was.r, was.b) && was.g > 0.05) was = 0.0;
+    // Reject uninitialized/corrupted magenta, green, or electric-blue reflection probes.
+    if (is_garbage_probe(was)) was = 0.0;
     float has = dot(was, LUMA);
     was *= min(1.0, dot(found, LUMA) / max(has, 1e-6));
     reflected[at.xy] = lerp(found, was, constant);
@@ -529,9 +598,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
     float3 was = unpack(light[p]);
-    // Filter magenta or green garbage probes left by uninitialized/corrupted memory on AMD.
-    if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
-    if (was.g > 1.8 * max(was.r, was.b) && was.g > 0.05) was = 0.0;
+    // Filter magenta, green, or electric-blue garbage probes left by uninitialized/corrupted memory on AMD.
+    if (is_garbage_probe(was)) was = 0.0;
     float left = dot(was, LUMA);
     // What the program left counts as far as it can be true: the sky's light
     // outdoors, not the blocks of other memory.
@@ -570,6 +638,8 @@ struct Pass {
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
     air: ID3D12PipelineState,
+    hold: ID3D12PipelineState,
+    hold_f: ID3D12PipelineState,
     reflection: Option<ID3D12PipelineState>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
@@ -603,6 +673,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
     let air = pipeline("AIR", s!("clear_air"))?;
+    let hold = pipeline("HOLD", s!("hold"))?;
+    let hold_f = pipeline("HOLDF", s!("hold_f"))?;
     let reflection = specular().and_then(|_| {
         pipeline("REFLECT", s!("reflect_light")).inspect_err(|e| tracing::warn!(error = %e, "no ambient reflection pass")).ok()
     });
@@ -615,6 +687,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         gather,
         raise,
         air,
+        hold,
+        hold_f,
         reflection,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
@@ -684,8 +758,16 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
+    if role == Role::Reflected && (constant > 0.0 || reflect_cap() == 0.0) {
+        return false;
+    }
+    if role == Role::ReflectedAlpha && (constant > 0.0 || reflect_cap() == 0.0 || !reflect_see_through()) {
+        return false;
+    }
     let surface = match role {
         Role::Miss => match &pass.reflection { Some(p) => p, None => return false },
+        Role::Reflected => &pass.hold,
+        Role::ReflectedAlpha => &pass.hold_f,
         _ => &pass.raise,
     };
     static SAID: Mutex<u32> = Mutex::new(0);
@@ -712,7 +794,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     let (least, most) = bounds();
     words[9] = most.to_bits();
     words[15] = least.to_bits();
-    words[10] = air().to_bits();
+    let cap_val = match role {
+        Role::Reflected | Role::ReflectedAlpha => reflect_cap(),
+        _ => air(),
+    };
+    words[10] = cap_val.to_bits();
     words[11] = u32::from(crate::lightprobe::on());
     words[12] = settle().map_or(0.0, |s| s.jump).to_bits();
     words[13] = settle().map_or(0.0, |s| s.fresh).to_bits();
@@ -748,6 +834,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             }
             Role::ScreenHits => unreachable!(),
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
+            Role::Reflected | Role::ReflectedAlpha => run(surface, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1),
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);

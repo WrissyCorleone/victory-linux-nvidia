@@ -3959,14 +3959,21 @@ impl State {
             }
             return false;
         }
-        let at = match role { Role::Resolve => LIGHT, Role::Radiance => RADIANCE, Role::Air => AIR, _ => unreachable!() };
+        let at = match role {
+            Role::Resolve => LIGHT,
+            Role::Radiance => RADIANCE,
+            Role::Air => AIR,
+            Role::Reflected => crate::ambient::REFLECTIONS,
+            Role::ReflectedAlpha => crate::ambient::REFLECTIONS_ALPHA,
+            _ => unreachable!(),
+        };
         let image = self.table_view(t, true, ResourceType::Uav, at);
         let depth = if role == Role::Resolve { self.table_view(t, true, ResourceType::Srv, DEPTH) } else { image };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
             return false;
         };
-        let format = if role == Role::Resolve { 42 } else { 26 };
+        let format = if matches!(role, Role::Resolve | Role::Reflected) { 42 } else { 26 };
         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
         if of.Format.0 != format || (seen.Width, seen.Height) != (of.Width, of.Height) || volume != (role == Role::Air) {
             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
