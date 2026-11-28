@@ -14,6 +14,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{self as wm, HMENU};
 use windows_sys::core::{PCSTR, PCWSTR, w};
@@ -112,13 +113,19 @@ pub extern "system" fn CreateWindowExW(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     let title = if parent.is_null() { w!("coastingVI | ForAllTheDogs") } else { name };
+    let defer_show = parent.is_null() && (style & wm::WS_VISIBLE) != 0;
+    let create_style = if defer_show { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
-            ex_style, class, title, style, x, y, width, height, parent, menu, instance, param,
+            ex_style, class, title, create_style, x, y, width, height, parent, menu, instance, param,
         )
     };
     hook(hwnd);
+    if defer_show && !hwnd.is_null() {
+        // SAFETY: window was just created and hooked with a black background.
+        unsafe { wm::ShowWindow(hwnd, wm::SW_SHOW) };
+    }
     hwnd
 }
 
@@ -139,13 +146,19 @@ pub extern "system" fn CreateWindowExA(
 ) -> HWND {
     let (x, y, width, height) = fit(parent, x, y, width, height);
     let title = if parent.is_null() { c"coastingVI | ForAllTheDogs".as_ptr().cast() } else { name };
+    let defer_show = parent.is_null() && (style & wm::WS_VISIBLE) != 0;
+    let create_style = if defer_show { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(
-            ex_style, class, title, style, x, y, width, height, parent, menu, instance, param,
+            ex_style, class, title, create_style, x, y, width, height, parent, menu, instance, param,
         )
     };
     hook(hwnd);
+    if defer_show && !hwnd.is_null() {
+        // SAFETY: window was just created and hooked with a black background.
+        unsafe { wm::ShowWindow(hwnd, wm::SW_SHOW) };
+    }
     hwnd
 }
 
@@ -239,6 +252,8 @@ fn hook(hwnd: HWND) {
         let title = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
+        let black = gdi::GetStockObject(gdi::BLACK_BRUSH);
+        wm::SetClassLongPtrW(hwnd, wm::GCLP_HBRBACKGROUND, black as isize);
     }
     super::gameinput::mouse::install(hwnd);
 }
@@ -251,6 +266,17 @@ extern "system" fn window_proc(
 ) -> LRESULT {
     if let Some(result) = super::gameinput::mouse::window_message(hwnd, message, wparam, lparam) {
         return result;
+    }
+    if message == wm::WM_ERASEBKGND {
+        let mut rect = RECT::default();
+        // SAFETY: `hwnd` is a valid window and `wparam` is the erase HDC.
+        unsafe {
+            if wm::GetClientRect(hwnd, &mut rect) != 0 {
+                let black = gdi::GetStockObject(gdi::BLACK_BRUSH) as gdi::HBRUSH;
+                gdi::FillRect(wparam as gdi::HDC, &rect, black);
+            }
+        }
+        return 1;
     }
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
