@@ -30,10 +30,20 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 const BLOCK: u64 = 64 << 20;
 /// Blocks with nothing in them that are kept even under high VRAM pressure
 /// (overflow blocks are retired asynchronously via host::retire()).
-const SPARE: usize = 4;
-/// The same while the card has room ([`room`]): 768 MiB (12 blocks, matching
-/// Vertex High Quality — avoids pinning 4 GiB of empty slabs in VRAM).
-const SPARE_KEPT: usize = 12;
+const SPARE: usize = 2;
+/// The same while the card has room ([`room`]): default 384 MiB (6 blocks),
+/// overridable via `VICTORY_TEXTURE_POOL_SPARES` so empty slabs do not
+/// inflate DXGI usage near the eviction cliff.
+const SPARE_KEPT: usize = 6;
+fn spare_kept() -> usize {
+    static KEPT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *KEPT.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_POOL_SPARES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(SPARE_KEPT, |n| n.clamp(SPARE, 64))
+    })
+}
 /// The same of blocks of staging buffers, which are the PC's memory: run
 /// crash-1 held 5.2 GB of them.
 const STAGING_KEPT: usize = 8;
@@ -41,16 +51,10 @@ const STAGING_KEPT: usize = 8;
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
-/// [`SPARE_KEPT`] below 93 % ([`crate::host::keep_freed`]), else [`SPARE`].
-/// Asked once a second.
+/// [`spare_kept()`] below 80 % ([`crate::host::keep_freed`]), else [`SPARE`].
+/// Always reclaims idle empty blocks once a second (even without
+/// `VICTORY_RESIDENCY=1`), retiring GPU heaps asynchronously via `host::retire`.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
-    if !crate::residency::on() {
-        SPARES.store(spares(memory, crate::host::keep_freed()), Ordering::Relaxed);
-        return;
-    }
-    // (`VICTORY_RESIDENCY=1`, codec-d/cool_fox c64fc9b4/e94d277a: fewer
-    // spares while the system is short of memory, and idle blocks let go now,
-    // not at the pool's next allocation.)
     let pressure = crate::residency::pressured();
     let limit = spares(memory, crate::host::keep_freed() && !pressure);
     SPARES.store(limit, Ordering::Relaxed);
@@ -82,7 +86,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
 
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     match memory {
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 93 => SPARE_KEPT,
+        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 80 => spare_kept(),
         _ => SPARE,
     }
 }
@@ -415,7 +419,7 @@ struct Upload(ID3D12Resource, *mut u8);
 // SAFETY: the mapping is written by the owners of its pieces, each its own.
 unsafe impl Send for Upload {}
 
-static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
+static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(64));
 static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
 
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {

@@ -227,6 +227,17 @@ unsafe impl Send for Um {}
 unsafe impl Sync for Um {}
 
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static LIVE_VRAM: AtomicU64 = AtomicU64::new(0);
+
+fn vram_cap_bytes() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("VICTORY_UNIFIED_VRAM_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(0, |mb| mb << 20)
+    })
+}
 
 const PAGES: usize = 1 << 21;
 static COVER: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
@@ -599,10 +610,14 @@ impl Um {
     }
 
     fn memory(&self, bytes: u64, combined: bool) -> Option<(u64, usize, bool)> {
+        let cap = vram_cap_bytes();
+        let fits_vram = cap == 0 || LIVE_VRAM.load(Ordering::Relaxed).saturating_add(bytes) <= cap;
         if combined
+            && fits_vram
             && let Some(kind) = self.vram
             && let Some((memory, window)) = self.memory_of(bytes, kind)
         {
+            LIVE_VRAM.fetch_add(bytes, Ordering::Relaxed);
             return Some((memory, window, true));
         }
         self.memory_of(bytes, self.ram).map(|(memory, window)| (memory, window, false))
@@ -703,8 +718,13 @@ pub fn pool_gone(id: u32) {
     card(pool);
     if pool.views == 0 {
         let memory = pool.memory;
+        let was_vram = pool.vram;
+        let bytes = pool.bytes;
         state.pools[id as usize] = None;
         drop(state);
+        if was_vram {
+            LIVE_VRAM.fetch_sub(bytes, Ordering::Relaxed);
+        }
         unsafe { (um.free)(um.device, memory, std::ptr::null()) };
     }
 }
@@ -791,6 +811,9 @@ fn forget(um: &Um, state: &mut State, at: usize, len: usize) {
         pool.views = pool.views + pieces - 1;
         if pool.dead && pool.views == 0 {
             let memory = pool.memory;
+            if pool.vram {
+                LIVE_VRAM.fetch_sub(pool.bytes, Ordering::Relaxed);
+            }
             state.pools[id as usize] = None;
             unsafe { (um.free)(um.device, memory, std::ptr::null()) };
         }

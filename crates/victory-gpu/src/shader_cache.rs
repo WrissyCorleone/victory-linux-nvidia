@@ -140,6 +140,12 @@ fn build() -> [u8; 32] {
         if victory_shader::emit::constants_raw() {
             bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
         }
+        if victory_shader::emit::nan_guard_on() {
+            bytes.extend_from_slice(b"VICTORY_NAN_GUARD=1");
+        }
+        if victory_shader::emit::early_depth_on() {
+            bytes.extend_from_slice(b"VICTORY_EARLY_DEPTH=1");
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();

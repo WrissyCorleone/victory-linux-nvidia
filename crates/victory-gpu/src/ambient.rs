@@ -196,11 +196,21 @@ pub(crate) fn on() -> bool {
 
 /// The title's leftover light is kept between these multiples of the
 /// estimate: with rays, the band's; without, at least the estimate and at
-/// most four times it.
+/// most `VICTORY_AMBIENT_MOST` (default 4.0) times it.
 fn bounds() -> (f32, f32) {
+    static MOST: OnceLock<f32> = OnceLock::new();
     match rt_band() {
         Some(b) if crate::pipeline::builder_runs() => (b.least, b.most),
-        _ => (1.0, 4.0),
+        _ => {
+            let most = *MOST.get_or_init(|| {
+                std::env::var("VICTORY_AMBIENT_MOST")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite() && *v >= 1.0)
+                    .unwrap_or(4.0)
+            });
+            (1.0, most)
+        }
     }
 }
 

@@ -168,20 +168,24 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
 /// 80 %, of which 13,000 were made and uploaded again.)
 pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
     const KEPT_MS: u64 = 600_000;
-    const IDLE_MS: u64 = 5_000;
-    const SHORT_MS: u64 = 3_000;
-    const GENTLE_CAP: u64 = 128 << 20;
-    const URGENT_CAP: u64 = 256 << 20;
+    const GENTLE_MS: u64 = 4_000;
+    const ACTIVE_MS: u64 = 2_000;
+    const URGENT_MS: u64 = 1_200;
+    const GENTLE_CAP: u64 = 192 << 20;
+    const ACTIVE_CAP: u64 = 384 << 20;
+    const URGENT_CAP: u64 = 512 << 20;
     if budget == 0 {
-        return (IDLE_MS, u64::MAX);
+        return (5_000, u64::MAX);
     }
     let share = |percent: u64| budget / 100 * percent;
-    if used < share(88) {
+    if used < share(80) {
         (KEPT_MS, u64::MAX)
-    } else if used < share(93) {
-        (IDLE_MS, (used - share(85)).min(GENTLE_CAP))
+    } else if used < share(86) {
+        (GENTLE_MS, (used - share(76)).min(GENTLE_CAP))
+    } else if used < share(92) {
+        (ACTIVE_MS, (used - share(78)).min(ACTIVE_CAP))
     } else {
-        (SHORT_MS, (used - share(89)).min(URGENT_CAP))
+        (URGENT_MS, (used - share(80)).min(URGENT_CAP))
     }
 }
 
@@ -9894,16 +9898,22 @@ impl Meter {
                 if crate::resource::held_only() {
                     let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                     let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
+                    let [v_budget, v_used, _, v_shared] = host().and_then(|h| h.video_memory()).unwrap_or_default();
+                    let [pool_mb, stg_mb] = crate::pool::memory();
                     tracing::info!(
                         "textures from the first level viewed (VICTORY_HELD_LEVELS=0: whole), since the start: {copies} host copies of the \
                          levels viewed alone ({} MB on the card, {} MB of title memory whole), {grown} replaced by one with more levels, \
                          {flipped} slots made from their new view after its upload had run ({missed} written again first); {} uploads left \
-                         out as the host copy held those bytes (VICTORY_TEXTURE_SAME=0: made); {} MB of texture blocks free; \
+                         out as the host copy held those bytes (VICTORY_TEXTURE_SAME=0: made); {} MB of texture blocks free (pool {pool_mb} MB, \
+                         staging {stg_mb} MB, vram {}/{} MB, shared {} MB); \
                          {} looks for textures to let go, {:.2} ms each, the longest {:.1}",
                         bytes >> 20,
                         whole >> 20,
                         crate::draw::HEAP_TEXTURES_SAME.load(Ordering::Relaxed),
                         crate::pool::texture_room() >> 20,
+                        v_used >> 20,
+                        v_budget >> 20,
+                        v_shared >> 20,
                         crate::resource::SWEPT_US[0].load(Ordering::Relaxed),
                         crate::resource::SWEPT_US[1].load(Ordering::Relaxed) as f64
                             / 1e3
@@ -11854,10 +11864,11 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     fn textures_are_kept_while_the_card_has_room() {
         use super::vram_keep;
         let gib = 1 << 30;
-        assert_eq!(vram_keep(100 * gib, 87 * gib).0, 600_000);
-        // Past it: gentle capped sweeps, enough to come down without huge stalls.
-        assert_eq!(vram_keep(100 * gib, 88 * gib), (5_000, 128 << 20));
-        assert_eq!(vram_keep(100 * gib, 95 * gib), (3_000, 256 << 20));
+        assert_eq!(vram_keep(100 * gib, 79 * gib).0, 600_000);
+        // Past 80%: gentle/active/urgent capped sweeps below the admission line.
+        assert_eq!(vram_keep(100 * gib, 82 * gib), (4_000, 192 << 20));
+        assert_eq!(vram_keep(100 * gib, 88 * gib), (2_000, 384 << 20));
+        assert_eq!(vram_keep(100 * gib, 95 * gib), (1_200, 512 << 20));
         assert_eq!(vram_keep(0, 7).0, 5_000);
     }
 

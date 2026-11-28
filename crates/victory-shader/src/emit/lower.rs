@@ -1550,6 +1550,35 @@ pub fn raw_typed_loads() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RAW_TYPED_LOADS").is_none_or(|v| v != "0"))
 }
 
+/// `VICTORY_NAN_GUARD=1`: clamp NaN to 0 and ±Inf to ±65504 on pixel shader
+/// float colour exports (Neptune 25fbf69) so bad pixels cannot corrupt temporal
+/// history / bloom into flickering lights or bright squares. Off by default to
+/// preserve the existing pipeline cache; opt-in via `--shader-fixes`.
+pub fn nan_guard_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NAN_GUARD").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_EARLY_DEPTH=1`: declare `ShaderFlags::EARLY_DEPTH` when the console
+/// pixel shader sets `DB_SHADER_CONTROL.DEPTH_BEFORE_SHADER` without exporting
+/// depth/stencil/coverage (myokex c3723f3). Off by default to preserve the
+/// existing pipeline cache; opt-in via `--shader-fixes`.
+pub fn early_depth_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_EARLY_DEPTH").is_some_and(|v| v == "1"))
+}
+
+fn early_depth(io: &StageIo, outputs: &[SigElement]) -> bool {
+    const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
+    const EXPORTS: u32 = 0b111 | 1 << 8;
+    let StageIo::Ps { db_shader_control, .. } = io else {
+        return false;
+    };
+    db_shader_control & DEPTH_BEFORE_SHADER != 0
+        && db_shader_control & EXPORTS == 0
+        && !outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
+}
+
 /// What the translator was told of the host, for a cache's key: the widest
 /// wave, the view heap's limit, where the raw twins of its views start, and
 /// what it writes for the console's own hardware.
@@ -1844,6 +1873,9 @@ impl<'a> Lower<'a> {
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
         s.inputs = x.inputs.clone();
         s.outputs = x.outputs.clone();
+        if early_depth_on() && early_depth(&x.native.io, &x.outputs) {
+            s.flags |= flags::EARLY_DEPTH;
+        }
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
         let writes_uavs = insts().any(|i| {
             matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
@@ -13473,9 +13505,12 @@ impl<'a> Lower<'a> {
                     .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x]);
                 x = self.as_int(f);
             }
+            let pixel = self.s.pixel;
             let el = &mut elements(self, primitive)[id];
             el.usage |= 1 << col;
-            let (suffix, x) = match el.comp {
+            let (kind, comp) = (el.kind, el.comp);
+            let target = !mesh && pixel && kind == 16 && comp == 9;
+            let (suffix, x) = match comp {
                 9 if half.is_some() => (".f32", self.as_float(x)),
                 9 => {
                     let f = match self.floats.get(&value) {
@@ -13485,6 +13520,25 @@ impl<'a> Lower<'a> {
                     (".f32", f)
                 }
                 _ => (".i32", x),
+            };
+            let x = if target && nan_guard_on() {
+                let c = self.cur;
+                let bits = self.as_int(x);
+                let mag = self.s.m.i32(0x7FFF_FFFF);
+                let abs = self.s.m.bin(c, Bin::And, bits, mag);
+                let inf_bits = self.s.m.i32(0x7F80_0000);
+                let nan = self.s.m.cmp(c, pred::IUGT, abs, inf_bits);
+                let inf = self.s.m.cmp(c, pred::EQ, abs, inf_bits);
+                let sign_bit = self.s.m.i32(0x8000_0000);
+                let sign = self.s.m.bin(c, Bin::And, bits, sign_bit);
+                let big = self.s.m.i32(65504f32.to_bits());
+                let big = self.s.m.bin(c, Bin::Or, sign, big);
+                let zero = self.s.m.i32(0);
+                let r = self.s.m.select(c, inf, big, bits);
+                let r = self.s.m.select(c, nan, zero, r);
+                self.as_float(r)
+            } else {
+                x
             };
             let mut args = vec![
                 self.s.m.i32(id as u32),
