@@ -628,6 +628,25 @@ pub(crate) fn forgotten(i: u32, generation: u32) {
     }
 }
 
+/// A title view heap goes: the canonical slots it was told to hold give back their
+/// holds (`told_at` takes one per told slot). Called once the heap is out of the
+/// shader-visible heaps, so no round or mirror finds its cells any more.
+pub(crate) fn release_heap(named: &[AtomicU32]) {
+    // A cell holds a slot only once `told_at` has made the canon: with none held there is
+    // nothing to give back, and the canon is not made here.
+    if named.iter().all(|cell| cell.load(Relaxed) == 0) {
+        return;
+    }
+    if let Some(c) = canon() {
+        for cell in named {
+            let old = cell.swap(0, AcqRel);
+            if old != 0 {
+                c.release(old);
+            }
+        }
+    }
+}
+
 pub(crate) fn round(required: bool) {
     let Some(c) = canon() else {
         return;
