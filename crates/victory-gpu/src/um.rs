@@ -1426,6 +1426,16 @@ pub(crate) fn check(host: &crate::host::Host) {
     LAST.store(crate::host::now_ms(), Ordering::Relaxed);
 }
 
+pub(crate) fn panel_counts() -> (bool, u64, u64, u64, u64) {
+    (
+        get().is_some(),
+        STATS[0].load(Ordering::Relaxed),
+        STATS[1].load(Ordering::Relaxed),
+        STATS[6].load(Ordering::Relaxed),
+        STATS[7].load(Ordering::Relaxed),
+    )
+}
+
 pub(crate) fn line() -> Option<String> {
     get()?;
     if measure_reads() { read_counts(crate::host::now_ms()); }
