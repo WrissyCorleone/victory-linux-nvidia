@@ -1,106 +1,101 @@
 # coastingVI | xmem
 
-A Linux AMD unified-memory fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (built on [VIctory](https://github.com/Marvisak/VIctory)), tuned for RDNA 4 (RX 9070 XT / Mesa RADV 26.3.1), VRAM headroom, streaming stability, and desktop UX.
+A **Linux AMD** unified-memory fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (built on [VIctory](https://github.com/Marvisak/VIctory)), tuned for RDNA 4 (RX 9070 XT / Mesa RADV 26.3.1), **Proton**, VRAM headroom, streaming stability, and desktop UX.
 
-A patched RADV driver (`patches/mesa.patch`) maps title graphics memory directly into GPU virtual address space so buffers and textures are read in place instead of copied across PCIe every frame (`0.0 ms` GPU→CPU copy-back, `0.1–0.2 MB/frame` buffer copies).
+### How it works on Linux
+- Everything runs natively on **Linux** using **Proton** (e.g. `proton-cachyos-slr` or `GE-Proton`) + an isolated, patched **Linux Mesa RADV** Vulkan driver (`patches/mesa.patch`).
+- `setup.sh` cross-compiles `victory.exe` locally on Linux (`x86_64-pc-windows-msvc` via `clang-cl` + `lld-link` + `xwin`) so Proton can load the console executable (`game_scarlett_master.exe`) in the same Win32 address space and route D3D12 through `vkd3d-proton` → patched Linux RADV.
+- The patched RADV driver maps title graphics memory directly into GPU virtual address space so buffers and textures are read in place instead of copied across PCIe every frame (`0.0 ms` GPU→CPU copy-back, `0.1–0.2 MB/frame` buffer copies).
 
-**No game files, saves, or proprietary DLLs are included.** Bring your own dump.
+**No game files, compiled binaries, saves, or proprietary DLLs are included.** Bring your own dump.
+
+---
+
+## Media (Not made by the creator of this repository)
+https://fluxerusercontent.com/attachments/1574902218266517504/1576256289539883008/image.png?ex=6b0c4290&is=6b0af110&hm=52ed1e3c417a7a616bfd8f37511b565b8913117e724390ce1aff7196fcab43ca
+
+https://fluxerusercontent.com/attachments/1574902218266517504/1576256394884034560/image.png?ex=6b0c42a9&is=6b0af129&hm=689d40f489cc12a793d8f52d6a86fd9e15ed1b8ac535685d1a49fd6736464981
+
+https://dai.ly/k3zCy3ZLP40qDINcoCS
+(Freezes on the video are from screenshare, gameplay was smooth with no stutters)
 
 ---
 
 ## Test Machine & Observed Performance
 
-### Test Hardware
+### Test Hardware (Reference Setup)
 | Component | Specification |
 |-----------|---------------|
 | **OS / Kernel** | CachyOS Linux (`7.3.5-2-cachyos`) |
 | **CPU** | Intel Core i7-13700KF (16 cores / 16 threads, HT off — 8P + 8E) |
 | **RAM** | 32 GiB DDR5 (31 GiB usable) |
-| **GPU** | AMD Radeon RX 9070 XT 16 GB (RDNA 4 / `GFX1201`, ReBAR enabled) |
-| **Graphics Stack** | Patched Mesa RADV `26.3.1` (`patches/mesa.patch`), `vkd3d-proton`, RB-tree patched `wineserver` (`patches/wine.patch`) |
-| **Test Settings** | `2560x1440` native UI (`VICTORY_OUTPUT=2560x1440`), Xbox Series X profile, RT OFF, Frame Gen OFF, `VICTORY_NAN_GUARD=1 VICTORY_EARLY_DEPTH=1`, dense city save |
+| **GPU** | AMD Radeon RX 9070 XT 16 GB (RDNA 4 / `GFX1201`, **ReBAR enabled**) |
+| **Runtime** | **Proton** (`proton-cachyos-slr`, `WINEFSYNC=1`), `vkd3d-proton`, patched Mesa RADV `26.3.1` (`patches/mesa.patch`, `RADV_LAZY_L2_WRITEBACK=1`) |
+| **Build & Settings** | **Release build** (`-C target-cpu=x86-64-v3`), `2560x1440` UI (`VICTORY_OUTPUT=2560x1440`), Xbox Series X profile, RT OFF, Frame Gen OFF, `VICTORY_NAN_GUARD=1 VICTORY_EARLY_DEPTH=1`, dense city save |
 
 ### Measured Results (Dense City Gameplay)
-- **Median FPS**: **39.5 FPS** (`N=52` logged intervals: **min 26.4**, **p10 33.8**, **median 39.5**, **p90 46.2**, **max 124.2 FPS**; separate `N=34` run: **37.6 FPS** median, **27.9** p10, **67.4** p90).
-- **VRAM Usage**: **12.0 – 12.3 GiB / 15.4 GiB** (~78–80% steady state, >3 GiB headroom, **0** texture `no-room` streaming stalls, **0** crashes / GPUVM faults).
+- **Median FPS**: **39.5 FPS** (`N=52` intervals: **min 26.4**, **p10 33.8**, **median 39.5**, **p90 46.2**, **max 124.2 FPS**; lighter/stationary scene: **46.1 FPS** median).
+- **VRAM Usage**: **12.0 – 12.3 GiB / 15.4 GiB** (~78–80% steady state, >3 GiB headroom, **0** texture `no-room` stalls, **0** crashes / GPUVM faults).
 - **Unified Memory Overhead**: **0.0 ms** GPU→CPU copy-back, **0.1–0.2 MB/frame** buffer copies.
 
 ---
 
-## Highlights vs Upstream `VIctory-xmem`
-
-- **VRAM Budget & Streaming Deadlock Fixes**:
-  - Caps ReBAR unified-memory VRAM reservation via `VICTORY_UNIFIED_VRAM_MB=1024` (down from unbounded ~2.3 GiB); excess pools spill cleanly into zero-copy unified RAM.
-  - Always reclaims empty 64 MiB texture & staging pool heaps once a second inside `pool::room()` (even with `VICTORY_RESIDENCY=0`), retiring GPU heaps asynchronously via `host::retire()` (`SPARE=2`, `SPARE_KEPT=6` / 384 MiB, `VICTORY_RIPE_BLOCKS=2`, `VICTORY_TEXTURE_POOL_SPARES` override).
-  - Drives texture eviction (`vram_keep`) from **real DXGI committed VRAM** instead of subtracting fragmented pool holes, with smooth stepped thresholds (**80–86%** → 76%, **86–92%** → 78%, **≥92%** → 80%) sitting strictly *below* the **86%** admission line (`VICTORY_TEXTURE_ROOM_PERCENT=86`, hard 92% ceiling) so streaming never deadlocks.
-  - Releases unused render-target VRAM reserve after 20 s (`VICTORY_CARD_ROOM_FOR_TARGETS_SETTLE_MS=20000`) and accounts for unified buffers (`VICTORY_UMA_WORKING_SET=1`, `VICTORY_CARD_ROOM_FOR_BUFFERS=0`).
-  - Logs live `pool / staging / vram / shared MB` on periodic runtime status lines.
-- **RADV GPUVM Fault Fix (`0x887A0005` / `VK_ERROR_DEVICE_LOST`) & Boot Fixes**:
-  - Retires overflow texture pool heaps and empty tile heaps asynchronously via `host::retire()` (`REST=5000 ms`, `bury_lag=128`).
-  - Paints title and fallback windows black before the first DXGI present (`GCLP_HBRBACKGROUND` + `WM_ERASEBKGND`) to eliminate the blinding white boot flash under Wine.
-  - Skips hung native pipelines (e.g., RT shaders that hang ACO on RADV) via `warm-bad.txt` with a 45 s per-pipeline timeout, avoids compiling pipelines on tiny-stack title threads, and gives compiler workers 8 MiB stacks.
-  - Keeps `VKD3D_SHADER_CACHE_PATH` on a Linux path so `vkd3d-proton` retains its shader cache.
-- **Lighting, Reflections & Opt-In Shader Guards (RT OFF)**:
-  - Adds opaque (`Role::Reflected` / `CS_UpdateHistory`), glass/transparent (`Role::ReflectedAlpha` / `CS_DeferredFallbacksAlpha_SkyProbe`), and named reflection resolve (`VICTORY_AMBIENT_REFLECT_IN=CS_TemporalResolve2_Opaque,CS_TemporalResolve1_Alpha`) hold/clamp passes.
-  - Adds `VICTORY_AMBIENT_BLUE_FILTER=1` (rejects excess blue probe noise alongside magenta/neon-green garbage probes) and `VICTORY_AMBIENT_MOST=2.2` (tightens non-RT diffuse probe upper bound from 4× to 2.2×).
-  - Ports opt-in `VICTORY_NAN_GUARD=1` (Neptune `25fbf69`, clamps NaN/±Inf pixel float colour exports) and `VICTORY_EARLY_DEPTH=1` (myokex `c3723f3`, emits `ForceEarlyDepthStencil`) with isolated shader cache keys.
-- **CPU Scheduling, DirectStorage & Desktop UX**:
-  - Runs command-list translation workers (`VICTORY_THIN_THREADS=10`, `VICTORY_THIN_PRIORITY=-1`) and DirectStorage decompression workers (`VICTORY_DSTORAGE_WORKERS=8`, `VICTORY_DSTORAGE_PRIORITY=-1`) at below-normal priority so streaming does not starve frame threads.
-  - Built-in compact top-right TrueType rounded translucent stats HUD (`coastingVI | xmem`, `F3` hide/show, `Shift+F3` compact/full).
-  - Vertex Native KB+M input (`config/native-keys.default.txt`) with Wayland/Hyprland-friendly mouse capture and physical gamepad support.
-  - Static window title: `coastingVI | ForAllTheDogs`.
-  - Frame Generation strictly disabled (`DISABLE_LSFGVK=1`).
-
----
-
-## Setup & Usage Instructions
+## Step-by-Step Setup (Recreate the Reference Proton Setup)
 
 ### 1. Prerequisites
-- **Hardware**: AMD Radeon GPU (RDNA 2/3/4 recommended) with **Resizable BAR (ReBAR / Above 4G Decoding)** enabled in BIOS and ≥16 GB VRAM / 32 GB RAM recommended.
-- **System tools** (checked automatically by `setup.sh`):
-  `git`, `curl`, `unzip`, `tar`, `xz`, `python3`, `ninja`, `glslangValidator`, `clang-cl`, `lld-link`, `llvm-lib`, `x86_64-w64-mingw32-gcc`, `x86_64-w64-mingw32-strip`, `widl`, `cargo`, `rustup`, `wine`, `wineboot`, `make`, `flex`, `bison`, `systemd-run`, `unshare`.
+- **Hardware**: AMD Radeon GPU (RDNA 2/3/4 recommended — `xmem` uses patched Mesa RADV and will **not** work on NVIDIA) with **Resizable BAR (ReBAR / Above 4G Decoding)** enabled in BIOS, ≥16 GB VRAM / 32 GB RAM recommended.
+- **Proton (strongly recommended over stock system Wine)**:
+  - Install **Proton-CachyOS** (`proton-cachyos-slr` on CachyOS/Arch), **GE-Proton** (`~/.local/share/Steam/compatibilitytools.d/GE-Proton*`), or Steam **Proton - Experimental**.
+  - `env.sh` **automatically detects Proton** in that order (`proton-cachyos-slr` → `GE-Proton*` → `Proton - Experimental` → `Proton*`). You can also set `PROTON=/path/to/proton` in `run.conf`.
+  - *(Stock system Wine is supported as a fallback via `USE_SYSTEM_WINE=1`, but Proton is strongly recommended for FSYNC/NTSYNC performance and avoiding Wine 11.23 patch issues.)*
+- **Build tools** (checked automatically by `setup.sh`):
+  `git`, `curl`, `unzip`, `tar`, `xz`, `python3`, `ninja`, `glslangValidator`, `clang-cl`, `lld-link`, `llvm-lib`, `x86_64-w64-mingw32-gcc`, `x86_64-w64-mingw32-strip`, `widl`, `cargo`, `rustup`, `make`, `flex`, `bison`, `systemd-run`, `unshare`.
 
   Example on Arch / CachyOS:
   ```sh
   sudo pacman -S --needed git curl unzip tar xz python ninja glslang clang lld llvm \
-    mingw-w64-gcc mingw-w64-tools rustup wine make flex bison util-linux
+    mingw-w64-gcc mingw-w64-tools rustup make flex bison util-linux
   ```
+  *(Make sure Rust has the Windows MSVC target: `rustup target add x86_64-pc-windows-msvc`.)*
 
-### 2. Build Isolated Dependencies & Runtime
+### 2. Clone & Build (`release` binary + isolated Mesa RADV + vkd3d-proton + Proton prefix)
 ```sh
 git clone <your-repo-url> coastingVI-xmem
 cd coastingVI-xmem
 ./setup.sh
 ```
-`setup.sh` fetches and builds patched Mesa RADV (`26.3.1`), `vkd3d-proton`, an RB-tree `wineserver` matching your installed Wine, the Windows SDK (`xwin`), a clean isolated Wine prefix, and `victory.exe` (`diag` profile by default). Everything stays self-contained under `deps/` and `local/` — your system Mesa and system Wine are not modified.
+What `setup.sh` builds locally (never touches system Mesa, system Wine, or Steam):
+1. `sdk` — Windows MSVC/SDK headers (`deps/msvc` via `xwin`) for cross-compiling `victory.exe` on Linux.
+2. `dlls` — `dxcompiler.dll`, `dxil.dll`, DXVK `dxgi.dll`, `d3dcompiler_47.dll`.
+3. `mesa` — Isolated Mesa `26.3.1` RADV with `patches/mesa.patch` (`deps/mesa-inst/`).
+4. `vkd3d` — `vkd3d-proton` with `patches/vkd3d.patch`.
+5. `wine` — Automatically skipped when using **Proton** (or if system Wine `11.23+` already refactored mapped views).
+6. `prefix` — Isolated Proton/Wine prefix under `local/prefix` with the built `d3d12.dll` / `d3d12core.dll` / `dxgi.dll`.
+7. `victory` — Optimized **`release`** binary (`-C target-cpu=x86-64-v3`) at `target/x86_64-pc-windows-msvc/release/victory.exe`. *(Pass `PROFILE=diag ./build.sh` if you ever want a diagnostics build.)*
 
-*(Optional — faster optimized release binary):*
+### 3. Configure `run.conf`
+Create `run.conf` in the repo root pointing to your dump directory (containing `game_scarlett_master.exe` and `shaders.rpf`):
 ```sh
-./build.sh build --release
+cat > run.conf <<'EOF'
+GAME=/path/to/your/dump
+# Optional: pin a specific Proton install (otherwise auto-detected)
+# PROTON=/usr/share/steam/compatibilitytools.d/proton-cachyos-slr
+# Recommended shader fixes (NaN guard + Early Depth):
+VICTORY_NAN_GUARD=1
+VICTORY_EARLY_DEPTH=1
+# Optional: cap to ~30 FPS for steadier frametimes:
+# VICTORY_FRAME_INTERVAL_MS=33
+EOF
 ```
-Then add `EXE="$PWD/target/x86_64-pc-windows-msvc/release/victory.exe"` to `run.conf`.
+Saves, caches, and logs all stay under `local/`.
 
-### 3. Point to Your Game Dump
-```sh
-echo 'GAME=/path/to/your/dump' > run.conf
-```
-Your dump directory should contain `game_scarlett_master.exe` and `shaders.rpf`. Saves, caches, and logs are stored under `local/`.
-
-### 4. Pre-translate Shaders & Launch
-**Standard launch:**
+### 4. Pre-translate Shaders & Play
+**Always pre-translate shaders first** (avoids heavy live shader compilation stutter):
 ```sh
 ./run.sh shaders
 ./run.sh play
 ```
-
-**Recommended — with NaN guard + Early Depth shader fixes** (uses an isolated shader cache key so it won't collide with the baseline cache):
-```sh
-./run.sh shaders VICTORY_NAN_GUARD=1 VICTORY_EARLY_DEPTH=1
-./run.sh play VICTORY_NAN_GUARD=1 VICTORY_EARLY_DEPTH=1
-```
-*(You can also put `VICTORY_NAN_GUARD=1` and `VICTORY_EARLY_DEPTH=1` directly into `run.conf`.)*
-
-**Optional — warm previously seen pipelines** (reduces in-game compile hitching after your first session):
+After your first gameplay session, warm the recorded host pipelines once to cut compile hitching on future launches:
 ```sh
 ./run.sh warm
 ```
@@ -111,60 +106,89 @@ Your dump directory should contain `game_scarlett_master.exe` and `shaders.rpf`.
 ./run.sh play VICTORY_FSR_4K=performance   # or balanced / quality
 ```
 
-### 5. Controls & HUD Shortcuts
+---
+
+## Troubleshooting (Setup & Low FPS)
+
+- **Low FPS (10–20 FPS instead of 35–45 FPS)**:
+  1. Make sure you are running the **`release`** binary (`target/.../release/victory.exe`), NOT `diag`. Check the `Runtime: ... | Binary: ...` line printed by `./run.sh play`.
+  2. Make sure **Proton** is being used (check `Runtime:` output; if it says `/usr/bin/wine`, install Proton-CachyOS / GE-Proton or set `PROTON=/path/to/proton` in `run.conf`).
+  3. Confirm **Resizable BAR (ReBAR / Above 4G Decoding)** is enabled in BIOS.
+  4. Make sure you ran `./run.sh shaders` (and `./run.sh warm` after your first run) with the same `VICTORY_NAN_GUARD` / `VICTORY_EARLY_DEPTH` settings you play with.
+  5. Confirm `WINEFSYNC=1` and `RADV_LAZY_L2_WRITEBACK=1` are active (both are now enabled by default in `env.sh` / `run.sh`).
+- **`patches/wine.patch` failed on Wine 11.23+**:
+  - Updated `setup.sh` automatically skips `wine.patch` when using Proton or when a newer Wine (`11.23+`) fails to apply it. Pull the latest commit and re-run `./setup.sh`.
+- **Want lighter settings / lower VRAM**:
+  - Add `CONSOLE=series-s` to `run.conf` (runs the Xbox Series S profile instead of Series X).
+
+---
+
+## Controls & Runtime Overrides
+
+### Shortcuts
 - **`F3`**: Show / hide the built-in `coastingVI | xmem` HUD
 - **`Shift+F3`**: Toggle full / compact HUD bar
 - **`Esc`**: Pause menu
 - **`F2` / `F6` / `` ` ``**: Unlock mouse cursor
-- Edit `config/native-keys.default.txt` to customize PC key bindings.
+- Customize bindings in `config/native-keys.default.txt`.
 
-### Common Runtime Overrides
-Pass `VAR=value` after `./run.sh play` or place them in `run.conf`:
+### Common Runtime Overrides (`run.conf` or `./run.sh play KEY=VAL`)
 
 | Setting | Default | Effect |
 |---------|---------|--------|
+| `PROTON` | auto-detected | Path to Proton folder (must contain `files/bin/wine`) |
+| `USE_SYSTEM_WINE` | `0` | `1` forces system `wine` instead of Proton |
 | `VICTORY_OUTPUT` | `2560x1440` | Render / UI output resolution |
-| `VICTORY_FRAME_INTERVAL_MS` | `0` | Frame pacing cap in ms (`33` ≈ 30 FPS for steadier frametimes; `0` = uncapped) |
-| `VICTORY_NAN_GUARD` | `0` | `1` clamps NaN/±Inf pixel colour exports (run `shaders` with it first) |
-| `VICTORY_EARLY_DEPTH` | `0` | `1` enables `ForceEarlyDepthStencil` on eligible pixel shaders (run `shaders` with it first) |
+| `VICTORY_FRAME_INTERVAL_MS` | `0` | Frame pacing cap in ms (`33` ≈ 30 FPS; `0` = uncapped) |
+| `VICTORY_NAN_GUARD` | `0` | `1` clamps NaN/±Inf pixel colour exports (re-run `./run.sh shaders`) |
+| `VICTORY_EARLY_DEPTH` | `0` | `1` enables `ForceEarlyDepthStencil` on eligible pixel shaders |
 | `VICTORY_UNIFIED_VRAM_MB` | `1024` | Max MiB of unified memory placed in ReBAR VRAM (`0` = unlimited) |
 | `VICTORY_TEXTURE_ROOM_PERCENT` | `86` | Texture admission ceiling (% of DXGI VRAM budget) |
 | `VICTORY_AMBIENT_MOST` | `2.2` | Max multiplier for RT-off diffuse probe leftover light (`4.0` = upstream) |
 | `CONSOLE` | `series-x` | `series-s` for lighter Series S profile |
-| `VICTORY_FSR_4K` | unset | `performance` / `balanced` / `quality` (requires `./setup.sh fsr4`, Frame Gen stays OFF) |
+| `VICTORY_FSR_4K` | unset | `performance` / `balanced` / `quality` (requires `./setup.sh fsr4`, Frame Gen OFF) |
 | `VICTORY_RECORDS` | `1` | `0` fixes main-character face skin artifact (slightly slower) |
 | `VICTORY_BVH_BUILDER` | `0` | `1` enables experimental Ray Tracing |
 | `VICTORY_PANEL` | `1` | `compact` or `0` to change initial HUD state |
-| `VICTORY_GPUVM_LINKS` | `0` | `1` (with `diag` build) dumps slot/object TSV on GPUVM device loss |
 | `SAFE` | `0` | `1` enables conservative fallback switches |
 | `MUTE` | `0` | `1` disables audio |
 
 ---
 
+## Highlights vs Upstream `VIctory-xmem`
+
+- **Proton-First Launcher & Optimized Release Build**: Auto-detects Proton (`proton-cachyos-slr` / `GE-Proton` / `Proton - Experimental`), builds `release` with `-C target-cpu=x86-64-v3`, enables `WINEFSYNC=1` + `RADV_LAZY_L2_WRITEBACK=1`, and gracefully handles Wine `11.23+`.
+- **VRAM Budget & Streaming Fixes**: Caps ReBAR unified-memory reservation (`VICTORY_UNIFIED_VRAM_MB=1024`), always reclaims empty 64 MiB texture/staging pool heaps asynchronously via `host::retire()`, drives eviction from real DXGI VRAM (`80/86/92%` → `76/78/80%` below the `86%` admission line), releases unused RT reserve after 20 s, and logs live `pool / staging / vram / shared MB`.
+- **RADV GPUVM Fault Fix (`0x887A0005`) & Boot Fixes**: Async `host::retire()` on pool and tile heaps (`REST=5000 ms`, `bury_lag=128`), black boot window (`GCLP_HBRBACKGROUND` + `WM_ERASEBKGND`), 8 MiB pipeline compiler stacks, and `warm-bad.txt` hung-shader skipping.
+- **Lighting, Reflections & Opt-In Shader Guards (RT OFF)**: `Role::Reflected`, `Role::ReflectedAlpha`, `VICTORY_AMBIENT_REFLECT_IN`, `VICTORY_AMBIENT_BLUE_FILTER=1`, `VICTORY_AMBIENT_MOST=2.2`, plus opt-in `VICTORY_NAN_GUARD=1` (Neptune `25fbf69`) & `VICTORY_EARLY_DEPTH=1` (myokex `c3723f3`).
+- **Desktop UX & Scheduling**: Below-normal priority for thin command-list (`10` threads) and DirectStorage (`8` threads) workers, compact top-right TrueType `coastingVI | xmem` HUD, Vertex Native KB+M, static title `coastingVI | ForAllTheDogs`, Frame Gen strictly OFF (`DISABLE_LSFGVK=1`).
+
+---
+
 ## Current Known Issues
 
-- **Texture streaming pop-in & ground flickering**: Rapid camera movement and high-speed driving can still exhibit texture pop-in and occasional ground texture flickering while mip levels stream in.
-- **Short-range / player-following shadows (RT OFF)**: With ray tracing disabled (`VICTORY_BVH_BUILDER=0`), shadows render within a limited radius around the player and pop in as you move rather than covering full world distance.
-- **Building reflections & lighting flicker (RT OFF)**: Some building windows, glossy surfaces, and indirect lights still flicker in color or brightness without RT. Enabling `VICTORY_NAN_GUARD=1 VICTORY_EARLY_DEPTH=1` along with the blue/reflection clamps improves this, but does not eliminate all artifacts.
-- **Frametime dips while driving fast**: Dense city intersections and fast vehicle traversal can still dip below 30 FPS due to draw-count spikes and CPU command-list/streaming load. Setting `VICTORY_FRAME_INTERVAL_MS=33` helps keep pacing more consistent.
-- **`VICTORY_LEVELS_ON_DEMAND=1` crashes on RADV + xmem**: Sparse tiled reserved textures (`CreateReservedResource` / `UpdateTileMappings`) overflow `radv/amdgpu` command-submission memory (`Not enough memory for command submission.` / `0x887A0005`) during loading. Keep `VICTORY_LEVELS_ON_DEMAND=0` (default).
-- **Main-character face skin artifact with `VICTORY_RECORDS=1`**: Workaround: pass `VICTORY_RECORDS=0` at a slight FPS cost.
-- **Ray Tracing (`VICTORY_BVH_BUILDER=1`)**: Experimental; heavy GPU cost and ~40 RT shaders hang ACO compilation on RADV (automatically skipped via `warm-bad.txt`).
+- **High VRAM over long sessions (64 MiB texture pool fragmentation)**: After 5+ minutes of driving, fragmented free holes inside 64 MiB texture pool heaps can hold 2–4+ GiB of committed VRAM and trigger aggressive eviction.
+- **Texture streaming pop-in & ground flickering**: High-speed driving and rapid camera movement can still show texture pop-in and occasional ground texture flickering while mip levels stream/evict.
+- **Short-range / player-following shadows (RT OFF)**: With ray tracing disabled (`VICTORY_BVH_BUILDER=0`), shadows render within a limited radius around the player and pop in as you move.
+- **Building reflections & lighting flicker (RT OFF)**: Some building windows, glossy surfaces, and indirect lights still flash colors without RT. `VICTORY_NAN_GUARD=1 VICTORY_EARLY_DEPTH=1` helps, but does not eliminate all reflection flicker.
+- **Frametime dips while driving fast**: Dense city intersections and fast vehicle traversal can still dip below 30 FPS due to draw-count spikes and CPU command-list/streaming load (`VICTORY_FRAME_INTERVAL_MS=33` smooths pacing).
+- **`VICTORY_LEVELS_ON_DEMAND=1` crashes on RADV + xmem**: Overflows `radv/amdgpu` command-submission memory (`Not enough memory for command submission.` / `0x887A0005`) during loading. Keep `VICTORY_LEVELS_ON_DEMAND=0`.
+- **Main-character face skin artifact with `VICTORY_RECORDS=1`**: Set `VICTORY_RECORDS=0` as a workaround (slight FPS cost).
+- **Ray Tracing (`VICTORY_BVH_BUILDER=1`)**: Experimental; heavy GPU cost and ~40 RT shaders hang ACO on RADV (skipped via `warm-bad.txt`).
 
 ---
 
 ## Patches
 
-`patches/` contains the isolated driver/runtime patches:
 - `patches/mesa.patch` — Mesa 26.3.1 RADV unified-memory alias mapping + mirror arena + lazy L2 writeback
 - `patches/vkd3d.patch` — `vkd3d-proton` large descriptor heap enablement
-- `patches/wine.patch` — Wine server RB-tree mapped-view lookup (Wine bug 60868)
+- `patches/wine.patch` — Wine server RB-tree mapped-view lookup (Wine bug 60868, for older system Wine builds)
 
 ---
 
 ## Credits
 
-Built directly on **[VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** by **lobomfz**, and **[VIctory](https://github.com/Marvisak/VIctory)** by **Marvisak** and contributors, incorporating ideas and fixes from across the community:
+Built directly on **[VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** by **lobomfz**, and **[VIctory](https://github.com/Marvisak/VIctory)** by **Marvisak** and contributors:
 - [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (unified-memory RADV architecture)
 - [Marvisak/VIctory](https://github.com/Marvisak/VIctory) (core translator & HLE runtime)
 - [proneonn/Vertex](https://github.com/proneonn/Vertex) (Native KB+M, pool reclamation & VRAM tuning ideas)
