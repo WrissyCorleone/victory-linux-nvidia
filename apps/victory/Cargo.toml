@@ -33,6 +33,8 @@ diagnostics = [
     "victory-loader/diagnostics",
     "victory-shader/diagnostics",
 ]
+# mimalloc as the global allocator (it lives in victory-gpu): cargo build --release -p victory --features mimalloc.
+mimalloc = ["victory-hle/mimalloc"]
 
 [lints]
 workspace = true
