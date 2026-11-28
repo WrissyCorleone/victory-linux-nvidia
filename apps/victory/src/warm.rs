@@ -16,7 +16,7 @@ use victory_hle::known_pipelines as known;
 /// and the translations' memory goes with it.
 const AT_ONCE: usize = 40;
 /// A pipeline that takes longer is taken for one the compiler hangs on.
-const LONGEST: Duration = Duration::from_secs(180);
+const LONGEST: Duration = Duration::from_secs(45);
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
@@ -62,7 +62,10 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
-            if let Some(native) = &native { !native.contains(key) } else { (again || !done.contains(&(stamp(n).as_str(), key))) && !bad.contains(key) && (!used || early.contains(key)) }
+            if bad.contains(key) {
+                return false;
+            }
+            if let Some(native) = &native { !native.contains(key) } else { (again || !done.contains(&(stamp(n).as_str(), key))) && (!used || early.contains(key)) }
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
@@ -73,7 +76,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
         keys.len(),
         native.as_ref().map_or_else(|| keys.iter().enumerate().filter(|(n, k)| done.contains(&(stamp(*n).as_str(), k.as_str()))).count(), |n| keys.iter().filter(|k| n.contains(k.as_str())).count()),
-        if native.is_some() { 0 } else { bad.len() },
+        bad.len(),
         all.len()
     );
     let progress = AtomicUsize::new(0);
@@ -107,7 +110,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         },
         |n, why| {
             println!("pipeline {n} {}: {why}", keys[n]);
-            if native.is_none() { let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]); }
+            let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
             lock(&state).2 += 1;
         },
     )?;
@@ -126,9 +129,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     );
     if native.is_some() {
         let durable = if all.is_empty() { native.unwrap() } else { known::artifacts(&dir) };
-        let missing = keys.iter().filter(|k| !durable.contains(k.as_str())).count();
+        let bad_now = std::fs::read_to_string(&bad_file).unwrap_or_default();
+        let bad_now: HashSet<&str> = bad_now.lines().filter_map(|l| l.split(' ').next()).collect();
+        let missing = keys.iter().filter(|k| !durable.contains(k.as_str()) && !bad_now.contains(k.as_str())).count();
         anyhow::ensure!(missing == 0 || limit.is_some(), "{missing} native pipelines still missing; rerun play to resume");
-        println!("{} of {} native pipelines on disk", keys.len()-missing, keys.len());
+        println!("{} of {} native pipelines on disk ({} skipped as bad/hung)", keys.len() - missing - bad_now.len(), keys.len(), bad_now.len());
     }
     Ok(())
 }

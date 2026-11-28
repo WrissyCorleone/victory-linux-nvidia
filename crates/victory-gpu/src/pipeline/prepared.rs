@@ -276,9 +276,7 @@ pub(super) fn at_creation(
     drop(active);
     let made = with(key, || super::host::HostPipeline::new(shaders, state));
     if made.is_none() {
-        eprintln!("Could not prepare pipeline {key}. Rerun play to resume.");
-        super::known::flush();
-        std::process::exit(2);
+        tracing::warn!(key, "could not prepare native pipeline at creation; skipping");
     }
     drop(made);
     built
