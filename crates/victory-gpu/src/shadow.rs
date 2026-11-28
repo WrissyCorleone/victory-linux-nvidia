@@ -93,6 +93,9 @@ pub(crate) struct Shadow {
     saved_card: u64,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// A copy by address in the card's memory, counted in
+    /// [`BY_ADDRESS_CARD_BYTES`] until it goes ([`by_address`]).
+    by_address_card: bool,
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
@@ -2841,6 +2844,9 @@ impl Drop for Shadow {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
         let window = self.window;
+        if self.by_address_card {
+            BY_ADDRESS_CARD_BYTES.fetch_sub(self.len, Ordering::Relaxed);
+        }
         if self.mapped {
             WINDOW_MAPPED_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
@@ -3431,6 +3437,7 @@ impl Shadow {
             card: None,
             saved_card: 0,
             window: false,
+            by_address_card: false,
             changes_only: Default::default(),
             mapped: false,
             place: None,
@@ -5704,29 +5711,29 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // `VICTORY_MEMORY_CARD_MB` says otherwise), and while it has room; past
     // that the side shaders see is in the PC's memory.
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    static USED: AtomicU64 = AtomicU64::new(0);
     let most = *MOST.get_or_init(|| {
         let mb = std::env::var("VICTORY_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
         mb.unwrap_or(4096) << 20
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (staging, data) = host.shared_buffer(len)?;
-    let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
+    // What is on the card is counted until the copy goes (AnyXboxX #549:
+    // the count only grew, so after 4 GiB of arenas made and let go over a
+    // session every new one went to the PC's memory).
+    let on_card = if room && BY_ADDRESS_CARD_BYTES.fetch_add(len, Ordering::Relaxed) + len <= most {
         host.uav_buffer(len).or_else(|| {
-            USED.fetch_sub(len, Ordering::Relaxed);
+            BY_ADDRESS_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
             None
         })
     } else {
         if room {
-            USED.fetch_sub(len, Ordering::Relaxed);
+            BY_ADDRESS_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
         }
         None
     };
+    let by_address_card = on_card.is_some();
     let buffer = match on_card {
-        Some(buffer) => {
-            BY_ADDRESS_CARD_BYTES.fetch_add(len, Ordering::Relaxed);
-            buffer
-        }
+        Some(buffer) => buffer,
         None => host.shared_buffer(len)?.0,
     };
     crate::host::name(&staging, || format!("title memory {start:#x}+{len:#x} by address, the CPU's side"));
@@ -5737,6 +5744,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = true;
+    shadow.by_address_card = by_address_card;
     shadow.changes_only.store(true, Ordering::Relaxed);
     shadow.card = Some(Card {
         staging,
