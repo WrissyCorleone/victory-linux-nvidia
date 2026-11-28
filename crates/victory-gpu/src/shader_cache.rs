@@ -242,7 +242,7 @@ fn shader_input(build: &[u8;32], container: &[u8]) -> Vec<u8> {
 
 pub(crate) fn on_disk(build: &[u8;32], container: &[u8]) -> bool {
     let Some(cache) = CACHE.get() else { return false; };
-    let key = Translate { translate: |_: &[u8]| Err(String::new()), source: SOURCE, ran: AtomicBool::new(false) };
+    let key = Translate { translate: |_: &[u8]| Err(String::new()), source: SOURCE, ran: AtomicBool::new(false), made: std::sync::Mutex::new(None) };
     let input = shader_input(build,container);
     let path = cache.path_for(&victory_pipeline::CacheKey::new(&key,&input));
     use std::io::Read;
