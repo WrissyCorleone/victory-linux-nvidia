@@ -169,16 +169,18 @@ pub(crate) fn vram_keep(budget: u64, used: u64) -> (u64, u64) {
     const KEPT_MS: u64 = 600_000;
     const IDLE_MS: u64 = 5_000;
     const SHORT_MS: u64 = 3_000;
+    const GENTLE_CAP: u64 = 128 << 20;
+    const URGENT_CAP: u64 = 256 << 20;
     if budget == 0 {
         return (IDLE_MS, u64::MAX);
     }
     let share = |percent: u64| budget / 100 * percent;
-    if used < share(85) {
+    if used < share(88) {
         (KEPT_MS, u64::MAX)
     } else if used < share(93) {
-        (IDLE_MS, used - share(80))
+        (IDLE_MS, (used - share(85)).min(GENTLE_CAP))
     } else {
-        (SHORT_MS, used - share(84))
+        (SHORT_MS, (used - share(89)).min(URGENT_CAP))
     }
 }
 
@@ -627,7 +629,7 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
 fn bury_lag() -> u64 {
     static LAG: OnceLock<u64> = OnceLock::new();
     *LAG.get_or_init(|| {
-        let default = if crate::residency::limited_host_ram() { 16 } else { 64 };
+        let default = if crate::residency::limited_host_ram() { 32 } else { 128 };
         std::env::var("VICTORY_BURY_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
     })
 }
@@ -11839,11 +11841,10 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     fn textures_are_kept_while_the_card_has_room() {
         use super::vram_keep;
         let gib = 1 << 30;
-        assert_eq!(vram_keep(100 * gib, 84 * gib).0, 600_000);
-        // Past it: the longest idle ones, enough to come down.
-        assert_eq!(vram_keep(100 * gib, 88 * gib), (5_000, 8 * gib));
-        assert_eq!(vram_keep(100 * gib, 95 * gib), (3_000, 11 * gib));
-        assert_eq!(vram_keep(100 * gib, 120 * gib), (3_000, 36 * gib));
+        assert_eq!(vram_keep(100 * gib, 87 * gib).0, 600_000);
+        // Past it: gentle capped sweeps, enough to come down without huge stalls.
+        assert_eq!(vram_keep(100 * gib, 88 * gib), (5_000, 128 << 20));
+        assert_eq!(vram_keep(100 * gib, 95 * gib), (3_000, 256 << 20));
         assert_eq!(vram_keep(0, 7).0, 5_000);
     }
 

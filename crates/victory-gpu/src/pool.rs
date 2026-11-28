@@ -28,8 +28,10 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// Bytes of a block; pieces of more than half of one are not pooled (with
 /// blocks made ahead, [`ahead`]: of more than one).
 const BLOCK: u64 = 64 << 20;
-/// Blocks with nothing in them that are kept.
-const SPARE: usize = 2;
+/// Blocks with nothing in them that are kept even under high VRAM pressure
+/// (preventing RADV GPUVM page faults from unmapping texture heaps while
+/// shaders may still read stale bindless descriptors).
+const SPARE: usize = 8;
 /// The same while the card has room ([`room`]): 4 GiB of them.
 const SPARE_KEPT: usize = 64;
 /// The same of blocks of staging buffers, which are the PC's memory: run
@@ -39,7 +41,7 @@ const STAGING_KEPT: usize = 8;
 static SPARES: AtomicUsize = AtomicUsize::new(SPARE);
 
 /// Sets how many empty blocks stay, by the card's memory (budget and use):
-/// [`SPARE_KEPT`] below 85 % ([`crate::host::keep_freed`]), else [`SPARE`].
+/// [`SPARE_KEPT`] below 93 % ([`crate::host::keep_freed`]), else [`SPARE`].
 /// Asked once a second.
 pub(crate) fn room(memory: Option<[u64; 4]>) {
     if !crate::residency::on() {
@@ -53,10 +55,15 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     let limit = spares(memory, crate::host::keep_freed() && !pressure);
     SPARES.store(limit, Ordering::Relaxed);
     let tick = now();
-    if let Ok(mut pool) = TEXTURES.try_lock() {
-        pool.reclaim(tick, limit, true);
+    let dropped_tex = if let Ok(mut pool) = TEXTURES.try_lock() {
+        pool.reclaim(tick, limit, true)
+    } else {
+        Vec::new()
+    };
+    for block in dropped_tex {
+        crate::host::retire(block);
     }
-    if let Ok(mut pool) = STAGING.try_lock() {
+    let dropped_stg = if let Ok(mut pool) = STAGING.try_lock() {
         let staging_limit = if crate::residency::critical_commit() {
             0
         } else if pressure {
@@ -64,21 +71,26 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         } else {
             limit
         };
-        pool.reclaim(tick, staging_limit, true);
+        pool.reclaim(tick, staging_limit, true)
+    } else {
+        Vec::new()
+    };
+    for block in dropped_stg {
+        crate::host::retire(block);
     }
 }
 
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     match memory {
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => SPARE_KEPT,
+        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 93 => SPARE_KEPT,
         _ => SPARE,
     }
 }
 
-/// Milliseconds until a piece given back is used again. (It was three
-/// frames, a tenth of a second while the title shows a loading screen at 30
-/// a second, with up to 18 submissions in the air.)
-const REST: u64 = 2500;
+/// Milliseconds until a piece given back is used again (5 s gives multi-frame
+/// in-flight GPU work and deferred command lists ample time to drain before
+/// a heap piece is reused or a 64 MiB heap block is retired).
+const REST: u64 = 5000;
 
 fn now() -> u64 {
     crate::host::now_ms()
@@ -240,12 +252,14 @@ impl<B: Clone> Pool<B> {
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
+    #[allow(dead_code)]
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
         self.take_ripe(len, align, now, Ripe::ALL, make)
     }
 
     /// The same from a block that is ripe, if one has room; `make` makes one
     /// ahead too, when few are empty.
+    #[allow(dead_code)]
     fn take_ripe(
         &mut self,
         len: u64,
@@ -254,16 +268,26 @@ impl<B: Clone> Pool<B> {
         ripe: Ripe,
         mut make: impl FnMut() -> Option<B>,
     ) -> Option<(Piece, B, bool)> {
-        self.take_piece(len, align, now, ripe, true, &mut make)
+        let mut dropped = Vec::new();
+        self.take_piece(len, align, now, ripe, true, &mut dropped, &mut make)
     }
 
-    fn take_piece(&mut self, len: u64, align: u64, now: u64, ripe: Ripe, grow: bool, mut make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
+    fn take_piece(
+        &mut self,
+        len: u64,
+        align: u64,
+        now: u64,
+        ripe: Ripe,
+        grow: bool,
+        dropped: &mut Vec<B>,
+        mut make: impl FnMut() -> Option<B>,
+    ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
         // new when the card first reads it) lies in one of those too.
         if len == 0 || len > if ripe.ahead > 0 { BLOCK } else { BLOCK / 2 } {
             return None;
         }
-        self.rested(now);
+        dropped.extend(self.rested(now));
         let mut found = None;
         for (i, block) in self.blocks.iter_mut().enumerate() {
             if let Some(block) = block
@@ -340,15 +364,16 @@ impl<B: Clone> Pool<B> {
         self.resting.push_back((now + REST, piece));
     }
 
-    /// Makes the pieces that rested long enough free, and lets go of empty
-    /// blocks past [`SPARE`].
-    fn rested(&mut self, now: u64) {
-        self.reclaim(now, SPARES.load(Ordering::Relaxed), false);
+    /// Makes the pieces that rested long enough free, and returns empty
+    /// blocks past [`SPARES`] so the caller can retire them after unlocking.
+    fn rested(&mut self, now: u64) -> Vec<B> {
+        self.reclaim(now, SPARES.load(Ordering::Relaxed), false)
     }
 
     /// [`Pool::rested`] with at most `limit` empty blocks kept; `sweep`: the
-    /// empty blocks are looked at even if no piece came back.
-    fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) {
+    /// empty blocks are looked at even if no piece came back. Returns overflow
+    /// blocks so GPU heaps are retired asynchronously rather than unmapped live.
+    fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) -> Vec<B> {
         let mut any = false;
         while let Some(&(ready, piece)) = self.resting.front()
             && ready <= now
@@ -359,6 +384,7 @@ impl<B: Clone> Pool<B> {
                 any |= block.free.whole(BLOCK);
             }
         }
+        let mut dropped = Vec::new();
         // (Without a piece given back too, once there is less room.)
         let most = limit.min(self.most);
         if sweep || any || most < self.spare {
@@ -367,12 +393,15 @@ impl<B: Clone> Pool<B> {
             for block in &mut self.blocks {
                 if block.as_ref().is_some_and(|b| b.free.whole(BLOCK)) {
                     spare += 1;
-                    if spare > most {
-                        *block = None;
+                    if spare > most
+                        && let Some(old) = block.take()
+                    {
+                        dropped.push(old.memory);
                     }
                 }
             }
         }
+        dropped
     }
 
     fn blocks(&self) -> usize {
@@ -424,7 +453,8 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     }
     // Copies from a buffer begin at multiples of 512.
     let bytes = bytes.next_multiple_of(512);
-    let (piece, memory, again) = lock(&STAGING).take(bytes, 512, now(), || {
+    let mut dropped = Vec::new();
+    let taken = lock(&STAGING).take_piece(bytes, 512, now(), Ripe::ALL, true, &mut dropped, || {
         // (`VICTORY_RESIDENCY=1`: no new block for a texture picked by index
         // while commit is short; those a draw samples now still get one.)
         let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
@@ -434,7 +464,11 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
         let (buffer, data) = host.texture_staging(BLOCK)?;
         crate::host::name(&buffer, || "staging of textures (a block)".into());
         Some(Upload(buffer, data))
-    })?;
+    });
+    for old in dropped {
+        crate::host::retire(old);
+    }
+    let (piece, memory, again) = taken?;
     let owned = StagingPiece(piece);
     // SAFETY: the piece lies in the block's mapping.
     let data = unsafe { memory.1.add(piece.start as usize) };
@@ -723,8 +757,8 @@ pub(crate) unsafe fn texture_with_growth(device: &ID3D12Device, desc: *const D3D
     if info.SizeInBytes == u64::MAX {
         return None;
     }
-    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = lock(&TEXTURES).take_piece(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), grow, || {
+    let mut dropped = Vec::new();
+    let taken = lock(&TEXTURES).take_piece(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), grow, &mut dropped, || {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
@@ -744,7 +778,12 @@ pub(crate) unsafe fn texture_with_growth(device: &ID3D12Device, desc: *const D3D
             return None;
         }
         heap
-    })?;
+    });
+    for old in dropped {
+        crate::host::retire(old);
+    }
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+    let (piece, heap, again) = taken?;
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.
@@ -839,8 +878,8 @@ mod tests {
 
     #[test]
     fn empty_blocks_stay_while_the_card_has_room() {
-        assert_eq!(spares(Some([100, 84, 0, 0]), true), SPARE_KEPT);
-        assert_eq!(spares(Some([100, 85, 0, 0]), true), SPARE);
+        assert_eq!(spares(Some([100, 92, 0, 0]), true), SPARE_KEPT);
+        assert_eq!(spares(Some([100, 93, 0, 0]), true), SPARE);
         assert_eq!(spares(Some([100, 10, 0, 0]), false), SPARE);
         assert_eq!(spares(None, true), SPARE);
     }
