@@ -29,11 +29,11 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// blocks made ahead, [`ahead`]: of more than one).
 const BLOCK: u64 = 64 << 20;
 /// Blocks with nothing in them that are kept even under high VRAM pressure
-/// (preventing RADV GPUVM page faults from unmapping texture heaps while
-/// shaders may still read stale bindless descriptors).
-const SPARE: usize = 8;
-/// The same while the card has room ([`room`]): 4 GiB of them.
-const SPARE_KEPT: usize = 64;
+/// (overflow blocks are retired asynchronously via host::retire()).
+const SPARE: usize = 4;
+/// The same while the card has room ([`room`]): 768 MiB (12 blocks, matching
+/// Vertex High Quality — avoids pinning 4 GiB of empty slabs in VRAM).
+const SPARE_KEPT: usize = 12;
 /// The same of blocks of staging buffers, which are the PC's memory: run
 /// crash-1 held 5.2 GB of them.
 const STAGING_KEPT: usize = 8;

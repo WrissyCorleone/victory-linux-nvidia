@@ -3959,6 +3959,25 @@ impl State {
             }
             return false;
         }
+        if role == Role::ReflectedIn {
+            let found = crate::ambient::REFLECTIONS_IN.iter().find_map(|&slot| {
+                self.table_view(t, true, ResourceType::Uav, slot).filter(|(d, _)| {
+                    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && matches!(d.Format.0, 42 | 26)
+                })
+            });
+            let Some((of, image)) = found else {
+                once!(program = %p.name, "no stand-in for VICTORY_AMBIENT_REFLECT_IN: matching UAV not found");
+                return false;
+            };
+            let run_role = if of.Format.0 == 42 { Role::ReflectedIn } else { Role::ReflectedAlpha };
+            return crate::ambient::after(list, run_role, &Views {
+                image,
+                depth: image,
+                size: [of.Width as u32, of.Height],
+                slices: u32::from(of.DepthOrArraySize),
+                depth_size: [of.Width as u32, of.Height],
+            });
+        }
         let at = match role {
             Role::Resolve => LIGHT,
             Role::Radiance => RADIANCE,

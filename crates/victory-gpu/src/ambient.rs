@@ -57,6 +57,35 @@ pub(crate) enum Role {
     Reflected,
     /// Clamps see-through/glass sky-probe reflections (`CS_DeferredFallbacksAlpha_SkyProbe`).
     ReflectedAlpha,
+    /// Clamps named reflection resolves (`VICTORY_AMBIENT_REFLECT_IN`, e.g.
+    /// `CS_TemporalResolve2_Opaque,CS_TemporalResolve1_Alpha` for indoor glasses/eyes).
+    ReflectedIn,
+}
+
+fn reflect_in() -> &'static [String] {
+    static SET: OnceLock<Vec<String>> = OnceLock::new();
+    SET.get_or_init(|| {
+        let text = std::env::var("VICTORY_AMBIENT_REFLECT_IN").unwrap_or_default();
+        let names: Vec<String> = text
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !names.is_empty() && reflect_cap() > 0.0 && set() != Set::Off {
+            tracing::info!(
+                cap = reflect_cap(),
+                count = names.len(),
+                "named reflection resolves clamped (VICTORY_AMBIENT_REFLECT_IN)"
+            );
+        }
+        names
+    })
+}
+
+fn blue_filter() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_BLUE_FILTER").is_none_or(|v| v != "0"))
 }
 
 /// The program's part in this, by its name in the container.
@@ -78,6 +107,8 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::ReflectedAlpha)
     } else if has(b"CS_UpdateHistory") {
         Some(Role::Reflected)
+    } else if reflect_in().iter().any(|name| has(name.as_bytes())) {
+        Some(Role::ReflectedIn)
     } else {
         None
     }
@@ -96,6 +127,9 @@ pub(crate) const HIT_LIGHT: (u8, u32) = (1, 128);
 pub(crate) const HIT_DEPTH: (u8, u32) = (0, 448);
 pub(crate) const REFLECTIONS: (u8, u32) = (1, 40);
 pub(crate) const REFLECTIONS_ALPHA: (u8, u32) = (1, 48);
+/// Candidate UAV slots for `VICTORY_AMBIENT_REFLECT_IN` programs
+/// (`CS_TemporalResolve2_Opaque` at `(1, 128)`, `CS_TemporalResolve1_Alpha` at `(1, 136)`).
+pub(crate) const REFLECTIONS_IN: [(u8, u32); 4] = [(1, 128), (1, 136), (1, 40), (1, 48)];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Set {
@@ -438,10 +472,12 @@ uint pack(float3 c) {
 #endif
 
 bool is_garbage_probe(float3 c) {
-    // Reject magenta, neon-green, and electric-blue corrupted RT probe texels on AMD.
+    // Reject magenta, neon-green, and (when FILTER_BLUE=1) excess blue probe noise.
     if (c.g < 0.5 * min(c.r, c.b) && max(c.r, c.b) > 0.02) return true;
     if (c.g > 1.8 * max(c.r, c.b) && c.g > 0.05) return true;
+#if FILTER_BLUE
     if (c.b > 2.5 * c.g && c.b > c.r && c.b > 0.02) return true;
+#endif
     return false;
 }
 
@@ -651,9 +687,17 @@ unsafe impl Send for Pass {}
 unsafe impl Sync for Pass {}
 
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
+    let filter_blue = u32::from(blue_filter());
+    if filter_blue != 0 {
+        tracing::info!("diffuse & reflection probe blue filter enabled (VICTORY_AMBIENT_BLUE_FILTER=1)");
+    }
     let mut root: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
-        let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"))?;
+        let code = crate::host::compile(
+            &format!("#define {part}\n#define FILTER_BLUE {filter_blue}\n{SOURCE}"),
+            entry,
+            s!("cs_5_1"),
+        )?;
         // SAFETY: the root signature is inside the shader; plain creations.
         unsafe {
             if root.is_none() {
@@ -758,7 +802,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
         return false;
     }
-    if role == Role::Reflected && (constant > 0.0 || reflect_cap() == 0.0) {
+    if matches!(role, Role::Reflected | Role::ReflectedIn) && (constant > 0.0 || reflect_cap() == 0.0) {
         return false;
     }
     if role == Role::ReflectedAlpha && (constant > 0.0 || reflect_cap() == 0.0 || !reflect_see_through()) {
@@ -766,7 +810,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     }
     let surface = match role {
         Role::Miss => match &pass.reflection { Some(p) => p, None => return false },
-        Role::Reflected => &pass.hold,
+        Role::Reflected | Role::ReflectedIn => &pass.hold,
         Role::ReflectedAlpha => &pass.hold_f,
         _ => &pass.raise,
     };
@@ -795,7 +839,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[9] = most.to_bits();
     words[15] = least.to_bits();
     let cap_val = match role {
-        Role::Reflected | Role::ReflectedAlpha => reflect_cap(),
+        Role::Reflected | Role::ReflectedAlpha | Role::ReflectedIn => reflect_cap(),
         _ => air(),
     };
     words[10] = cap_val.to_bits();
@@ -834,7 +878,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             }
             Role::ScreenHits => unreachable!(),
             Role::Air => run(&pass.air, views.size[0].div_ceil(8), views.size[1].div_ceil(8), views.slices.div_ceil(2)),
-            Role::Reflected | Role::ReflectedAlpha => run(surface, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1),
+            Role::Reflected | Role::ReflectedAlpha | Role::ReflectedIn => {
+                run(surface, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1)
+            }
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);
