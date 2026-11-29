@@ -80,7 +80,7 @@ Copies made by the runtime go through each pool's window, so they never fault a 
 
 Lazy mapping needs the driver's `HIDDEN` and `REVEAL`. The runtime probes for them at start and maps whole pages as before when they are missing.
 
-**`VICTORY_LAZY_CARD=1` is broken.** It also hides bound pages from the card until a binding asks for them. But the card reads pages nothing asks for: whole-chunk views of descriptor records, ray-tracing structure views, addresses computed in shaders. The driver keeps a hidden page's old mapping for the card. In a test, the ground and buildings went missing or black; the frame time dropped only because that work read nothing. Off by default; the processor side alone stays lazy (commit `f159ef5ff`).
+**`VICTORY_LAZY_CARD=1` is broken.** It also hides bound pages from the card until a binding asks for them. But the card reads pages nothing asks for: whole-chunk views of descriptor records, ray-tracing structure views, addresses computed in shaders. The driver keeps a hidden page's old mapping for the card. In a test, the ground and buildings went missing or black; the frame time dropped only because that work read nothing. Off by default; the processor side alone stays lazy (`card_lazy` in `um/lazy.rs`).
 
 ## What is not read in place
 
