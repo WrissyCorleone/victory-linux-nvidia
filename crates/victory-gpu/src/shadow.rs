@@ -75,6 +75,8 @@ pub(crate) struct Shadow {
     /// outside buffers nothing asked for in a while, and nothing holds, is
     /// let go ([`let_go_idle`]).
     used: AtomicU64,
+    /// The frame it was last counted in (`VICTORY_CARD_RAM_READS`).
+    read_frame: AtomicU64,
     /// The lowest and highest title address asked for in the copy (a
     /// window is 4 MiB whatever was asked: measured for the memory line).
     asked: [AtomicU64; 2],
@@ -337,6 +339,41 @@ static IN_PLACE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 pub(crate) fn in_place_census() -> [u64; 8] {
     IN_PLACE.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
+/// `VICTORY_CARD_RAM_READS=1`: the bytes of title buffers bound per frame,
+/// each buffer counted once a frame (the first range asked for), by where
+/// the card reads them: title memory in place in the PC's memory or the
+/// card's, a copy in the card's memory or in the PC's; what lies in place in
+/// the PC's by 256 MiB of title addresses. What the card may read, not what
+/// it reads; where by the range's first page (a pool is one stretch).
+fn reads_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_RAM_READS").is_some_and(|v| v == "1"))
+}
+
+static READS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static READS_BY_ADDRESS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+
+/// The line of [`reads_on`] for the `frames` since the last one.
+pub(crate) fn reads_line(frames: f64) -> Option<String> {
+    if !reads_on() {
+        return None;
+    }
+    let mb = |n: &AtomicU64| n.swap(0, Ordering::Relaxed) as f64 / frames / 1048576.0;
+    let [pc, card, card_copy, pc_copy] = READS.each_ref().map(|n| mb(n));
+    let mut top: Vec<(usize, f64)> = READS_BY_ADDRESS.iter().enumerate().map(|(i, n)| (i << 28, mb(n))).filter(|&(_, m)| m >= 0.05).collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let top: Vec<String> = top.iter().take(6).map(|(at, m)| format!("{at:#x}: {m:.1}")).collect();
+    let [bp, bpb, bc, bcb, sp, spb, sc, scb] = in_place_census();
+    Some(format!(
+        "title buffers bound per frame, each once (VICTORY_CARD_RAM_READS): in place {pc:.1} MB in the PC's memory, {card:.1} MB in the card's; copies {card_copy:.1} MB in the card's memory, {pc_copy:.1} MB in the PC's; in place in the PC's by 256 MiB of title addresses, MB: [{}]; title buffers in place since the start: big {bp} ({} MB) in the PC's memory, {bc} ({} MB) in the card's, small {sp} ({} MB) and {sc} ({} MB)",
+        top.join(", "),
+        bpb >> 20,
+        bcb >> 20,
+        spb >> 20,
+        scb >> 20
+    ))
 }
 
 static CARD_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -3655,7 +3692,30 @@ impl Shadow {
     /// and keeps the copy alive until the list is reset.
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let len = len.min(self.start + self.len - address);
+        self.note_read(address, len);
         list.defer_refresh(self, address as usize, len as usize);
+    }
+
+    /// Counts the range for [`reads_on`], once a frame.
+    fn note_read(&self, address: u64, len: u64) {
+        if !reads_on() {
+            return;
+        }
+        let frame = crate::frame::current();
+        if self.read_frame.swap(frame, Ordering::Relaxed) == frame {
+            return;
+        }
+        let kind = if self.place.is_some() {
+            usize::from(crate::um::dedicated_vram(address as usize, 1))
+        } else if self.card.is_some() {
+            2
+        } else {
+            3
+        };
+        READS[kind].fetch_add(len, Ordering::Relaxed);
+        if kind == 0 {
+            READS_BY_ADDRESS[(address >> 28) as usize % 512].fetch_add(len, Ordering::Relaxed);
+        }
     }
 
     /// The bytes of the host buffer.
@@ -3686,6 +3746,7 @@ impl Shadow {
             merging: RwLock::default(),
             kept: Mutex::default(),
             used: AtomicU64::new(crate::host::moment()),
+            read_frame: AtomicU64::new(u64::MAX),
             asked: [AtomicU64::new(u64::MAX), AtomicU64::new(0)],
             unsized_asks: AtomicU64::new(0),
             written: Default::default(),

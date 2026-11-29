@@ -239,48 +239,6 @@ fn note_in_place(at: u64, len: u32) {
     }
 }
 
-/// `VICTORY_CARD_RAM_READS=1`: bytes of root views bound per frame by where
-/// the card reads them (title memory in place in the PC's memory or the
-/// card's, or a copy), the PC's by 256 MiB of title addresses, logged every
-/// 64 frames with the title buffers given in place so far
-/// ([`crate::shadow::in_place_census`]). A root view is bound with all that
-/// is left of its buffer (SRV) or 64 KiB (CBV): what the card may read, not
-/// what it reads. Where by the view's first page: a pool is one stretch.
-fn note_root(shadow: &crate::shadow::Shadow, address: u64, len: u64) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_CARD_RAM_READS").is_some_and(|v| v == "1")) {
-        return;
-    }
-    static BYTES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-    static BY_ADDRESS: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
-    static LOGGED: AtomicU64 = AtomicU64::new(0);
-    let kind = if !shadow.in_place() { 2 } else { usize::from(crate::um::dedicated_vram(address as usize, 1)) };
-    BYTES[kind].fetch_add(len, Ordering::Relaxed);
-    if kind == 0 {
-        BY_ADDRESS[(address >> 28) as usize % 512].fetch_add(len, Ordering::Relaxed);
-    }
-    let frame = crate::frame::current();
-    let last = LOGGED.load(Ordering::Relaxed);
-    if frame >= last + 64 && LOGGED.compare_exchange(last, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        let frames = (frame - last) as f64;
-        let mb = |n: &AtomicU64| n.swap(0, Ordering::Relaxed) as f64 / frames / 1048576.0;
-        let (pc, card, copy) = (mb(&BYTES[0]), mb(&BYTES[1]), mb(&BYTES[2]));
-        let mut top: Vec<(usize, f64)> = BY_ADDRESS.iter().enumerate().map(|(i, n)| (i << 28, mb(n))).filter(|&(_, m)| m >= 0.05).collect();
-        top.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let top: Vec<String> = top.iter().take(6).map(|(at, m)| format!("{at:#x}: {m:.1}")).collect();
-        let [bp, bpb, bc, bcb, sp, spb, sc, scb] = crate::shadow::in_place_census();
-        tracing::info!(
-            target: "victory_gpu::host",
-            "root views bound per frame (VICTORY_CARD_RAM_READS): {pc:.1} MB of title memory in place in the PC's memory, {card:.1} MB in the card's, {copy:.1} MB copies; the PC's by 256 MiB of title addresses, MB: [{}]; title buffers in place since the start: big {bp} ({} MB) in the PC's memory, {bc} ({} MB) in the card's, small {sp} ({} MB) and {sc} ({} MB); frames {last}-{frame}",
-            top.join(", "),
-            bpb >> 20,
-            bcb >> 20,
-            spb >> 20,
-            scb >> 20
-        );
-    }
-}
-
 /// Whether a texture found changed with nothing to tell of it is looked at
 /// again in the next frame (`VICTORY_RECHECK_SOON=0`: after four, as
 /// before).
@@ -1109,7 +1067,6 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
         .min(if srv { limit } else { 1 << 16 });
     let gpu = shadow.gpu(address);
     if srv || gpu % 256 == 0 {
-        note_root(&shadow, address, len);
         shadow.refresh(list, address, len);
         #[cfg(feature = "diagnostics")]
         crate::book::root(gpu, len);

@@ -4035,6 +4035,9 @@ fn late_line(frames: f64) {
             crate::descriptor::host::STALE[3].load(Ordering::Relaxed)
         );
     }
+    if let Some(line) = crate::shadow::reads_line(frames) {
+        tracing::info!("{line}");
+    }
     crate::port_cbv::log(frames);
     crate::watch::port_guard_line(frames);
     crate::port_journal::line(frames);
