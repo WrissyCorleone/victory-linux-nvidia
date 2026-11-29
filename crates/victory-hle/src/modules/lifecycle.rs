@@ -111,7 +111,7 @@ pub extern "system" fn CreateWindowExW(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
-    let (x, y, width, height) = fit(parent, x, y, width, height);
+    let (ex_style, style, x, y, width, height) = placed(parent, ex_style, style, x, y, width, height);
     let defer_show = parent.is_null() && (style & wm::WS_VISIBLE) != 0;
     let create_style = if defer_show { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
@@ -143,7 +143,7 @@ pub extern "system" fn CreateWindowExA(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
-    let (x, y, width, height) = fit(parent, x, y, width, height);
+    let (ex_style, style, x, y, width, height) = placed(parent, ex_style, style, x, y, width, height);
     let defer_show = parent.is_null() && (style & wm::WS_VISIBLE) != 0;
     let create_style = if defer_show { style & !wm::WS_VISIBLE } else { style };
     // SAFETY: the title's own arguments, forwarded (the size fitted).
@@ -158,6 +158,66 @@ pub extern "system" fn CreateWindowExA(
         unsafe { wm::ShowWindow(hwnd, wm::SW_SHOW) };
     }
     hwnd
+}
+
+/// `VICTORY_WINDOW=borderless`: the title's top-level window has no frame or
+/// title bar and covers the primary screen, and stays so when the title
+/// moves, sizes or restyles it ([`window_proc`]); what it shows is scaled to
+/// it (the swap chain stretches). That is the fullscreen a compositor shows
+/// directly, on Wayland and X11 alike. Unset: a framed window, [`fit`].
+fn borderless() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("VICTORY_WINDOW").is_ok_and(|v| v.trim().eq_ignore_ascii_case("borderless"))
+    })
+}
+
+/// The style bits of a window's frame and title bar.
+const FRAME: u32 = wm::WS_CAPTION
+    | wm::WS_THICKFRAME
+    | wm::WS_SYSMENU
+    | wm::WS_MINIMIZEBOX
+    | wm::WS_MAXIMIZEBOX
+    | wm::WS_BORDER
+    | wm::WS_DLGFRAME;
+
+/// The extended style bits of a window's edges.
+const EDGES: u32 =
+    wm::WS_EX_WINDOWEDGE | wm::WS_EX_CLIENTEDGE | wm::WS_EX_DLGMODALFRAME | wm::WS_EX_STATICEDGE;
+
+/// `style` without a frame: a popup window.
+fn frameless(style: u32) -> u32 {
+    (style & !FRAME) | wm::WS_POPUP
+}
+
+/// The primary screen.
+fn screen() -> RECT {
+    // SAFETY: plain metrics queries.
+    let (width, height) =
+        unsafe { (wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN)) };
+    RECT { left: 0, top: 0, right: width, bottom: height }
+}
+
+/// How and where a title window is made: [`borderless`] over the screen for a
+/// top-level one, else as the title asked, [`fit`] to the screen.
+fn placed(
+    parent: HWND,
+    ex_style: u32,
+    style: u32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> (u32, u32, i32, i32, i32, i32) {
+    if parent.is_null() && borderless() {
+        let s = screen();
+        if s.right > 0 && s.bottom > 0 {
+            tracing::info!(width = s.right, height = s.bottom, "title window borderless over the screen (VICTORY_WINDOW)");
+            return (ex_style & !EDGES, frameless(style), 0, 0, s.right, s.bottom);
+        }
+    }
+    let (x, y, width, height) = fit(parent, x, y, width, height);
+    (ex_style, style, x, y, width, height)
 }
 
 /// A console title sizes its window to its render target (
@@ -256,6 +316,34 @@ fn hook(hwnd: HWND) {
     super::gameinput::mouse::install(hwnd);
 }
 
+/// For a [`borderless`] window: a move or size the title asks for is made over
+/// the screen instead, and a style it sets loses the frame. A minimize (the
+/// system parks the window at -32000) is left alone.
+fn stay_borderless(message: u32, wparam: WPARAM, lparam: LPARAM) {
+    if lparam == 0 {
+        return;
+    }
+    if message == wm::WM_WINDOWPOSCHANGING {
+        // SAFETY: the system's WINDOWPOS for this message.
+        let pos = unsafe { &mut *(lparam as *mut wm::WINDOWPOS) };
+        let still = wm::SWP_NOMOVE | wm::SWP_NOSIZE;
+        if pos.flags & still == still || pos.x <= -32000 {
+            return;
+        }
+        let s = screen();
+        (pos.x, pos.y, pos.cx, pos.cy) = (0, 0, s.right, s.bottom);
+        pos.flags &= !still;
+    } else if message == wm::WM_STYLECHANGING {
+        // SAFETY: the system's STYLESTRUCT for this message.
+        let change = unsafe { &mut *(lparam as *mut wm::STYLESTRUCT) };
+        match wparam as i32 {
+            wm::GWL_STYLE => change.styleNew = frameless(change.styleNew),
+            wm::GWL_EXSTYLE => change.styleNew &= !EDGES,
+            _ => {}
+        }
+    }
+}
+
 extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -264,6 +352,10 @@ extern "system" fn window_proc(
 ) -> LRESULT {
     if let Some(result) = super::gameinput::mouse::window_message(hwnd, message, wparam, lparam) {
         return result;
+    }
+    // SAFETY: a window of this thread; `GetParent` only reads it.
+    if borderless() && unsafe { wm::GetParent(hwnd) }.is_null() {
+        stay_borderless(message, wparam, lparam);
     }
     if message == wm::WM_ERASEBKGND {
         let mut rect = RECT::default();
@@ -460,6 +552,13 @@ mod tests {
         UnregisterAppStateChangeNotification(a);
         let left: Vec<_> = routines().iter().map(|r| r.0).collect();
         assert_eq!(left, [b]);
+    }
+
+    #[test]
+    fn a_borderless_window_is_a_popup_without_a_frame() {
+        let style = frameless(wm::WS_OVERLAPPEDWINDOW | wm::WS_VISIBLE | wm::WS_CLIPCHILDREN);
+        assert_eq!(style, wm::WS_POPUP | wm::WS_VISIBLE | wm::WS_CLIPCHILDREN);
+        assert_eq!(style & FRAME, 0);
     }
 
     #[test]
