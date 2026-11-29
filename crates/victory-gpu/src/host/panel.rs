@@ -507,7 +507,7 @@ impl GdiSurface {
         let head = format!("{:5.1} FPS  {:4.1} ms", s.fps, s.ms);
         self.text(self.font_head, 9, 6, 136, &head, fps_col(s.fps));
         let badge = format!(
-            "coastingVI | {}  {}x{}  FG:OFF",
+            "VIctory | {}  {}x{}  FG:OFF",
             s.mode_tag, s.output_size[0], s.output_size[1]
         );
         self.text(self.font_bold, 146, 7, (self.w as i32) - 154, &badge, COL_CYAN);
@@ -581,7 +581,7 @@ impl GdiSurface {
             c1,
             r(7),
             col_w,
-            "coastingVI",
+            "VIctory",
             &format!("{:.0}% ({:.1}c)", s.proc_cpu_pct, s.proc_cores),
             pct_col(s.proc_cpu_pct, 65.0, 85.0),
         );
@@ -593,7 +593,7 @@ impl GdiSurface {
             c1,
             r(12),
             col_w,
-            "xmem pool",
+            "UMA pool",
             &if s.um_on {
                 format!("ON (V{:.1}G R{:.1}G)", gb(s.um_vram), gb(s.um_ram))
             } else {
@@ -623,7 +623,7 @@ impl GdiSurface {
             c2,
             r(6),
             col_w,
-            "xmem maps",
+            "UMA maps",
             &format!("{} direct / {} copy", s.um_inplace, s.um_fallback),
             if s.um_on { COL_GREEN } else { COL_AMBER },
         );
@@ -956,8 +956,8 @@ impl Panel {
         let adapter = self.adapter.get_or_insert_with(|| gpu_name(host)).clone();
 
         let mode_tag = match std::env::var("VICTORY_FSR_4K").ok().as_deref().map(str::trim) {
-            Some(p) if !p.is_empty() && p != "0" => format!("xmem FSR4-{p}"),
-            _ => if crate::pipeline::builder_runs() { "xmem RT".to_owned() } else { "xmem".to_owned() },
+            Some(p) if !p.is_empty() && p != "0" => format!("FSR4-{p}"),
+            _ => if crate::pipeline::builder_runs() { "RT-ON".to_owned() } else { "UMA".to_owned() },
         };
 
         let bars_start = self.frame_times_ms.len().saturating_sub(GRAPH_BARS);
