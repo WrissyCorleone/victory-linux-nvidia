@@ -5045,6 +5045,75 @@ impl<'a> Lower<'a> {
         Ok(self.s.m.cmp(c, if any { pred::NE } else { pred::EQ }, both, z))
     }
 
+    /// Where the quad of a lane takes branch `b` together ([`Structured::helped`]): taken where
+    /// some lane of the quad has its `when` (`any`), or where every lane of it has (else), by the
+    /// host's quad operations. Where [`Self::quad_together`] says no, it is the constant `any`.
+    fn quad_wide(&mut self, b: usize, when: Bool) -> Result<V, Why> {
+        let any = self
+            .x
+            .st
+            .wave_any
+            .get(b)
+            .copied()
+            .flatten()
+            .ok_or("a quad-wide branch on a scalar condition")?;
+        if !self.quad_together(b) {
+            return Ok(self.s.m.bool(any));
+        }
+        let c = self.cur;
+        let mine = self.boolean(when, c)?;
+        let i32t = self.s.t.i32;
+        let mut says = self.s.m.cast(c, Cast::ZExt, mine, i32t);
+        if !any {
+            let one = self.s.m.i32(1);
+            says = self.s.m.bin(c, Bin::Xor, says, one);
+        }
+        self.s.flags |= flags::WAVE_OPS;
+        let mut some = says;
+        for kind in 0..3u8 {
+            let k = self.s.m.i8(kind);
+            let theirs = self
+                .s
+                .op(c, "quadOp.i32", Attr::NoUnwind, i32t, 123, &[says, k]);
+            some = self.s.m.bin(c, Bin::Or, some, theirs);
+        }
+        let z = self.s.m.i32(0);
+        Ok(self.s.m.cmp(c, if any { pred::NE } else { pred::EQ }, some, z))
+    }
+
+    /// Whether the lanes of a quad reach block `b` together: the program is a pixel program, the
+    /// block is reached the same way by every lane (its reach is uniform), and no path leads from
+    /// it back to itself (in a loop, lanes may leave it at different times).
+    fn quad_together(&self, b: usize) -> bool {
+        let st = self.x.st;
+        let uniform = st
+            .bools
+            .support(st.reach[b])
+            .iter()
+            .all(|a| matches!(a, Atom::Uniform(_)));
+        if !self.s.pixel || !uniform {
+            return false;
+        }
+        let next = |n: usize| match st.exits[n] {
+            LaneExit::Jump(t) => vec![t],
+            LaneExit::Branch {
+                taken, not_taken, ..
+            } => vec![taken, not_taken],
+            _ => Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        let mut stack = next(b);
+        while let Some(n) = stack.pop() {
+            if n == b {
+                return false;
+            }
+            if seen.insert(n) {
+                stack.extend(next(n));
+            }
+        }
+        true
+    }
+
     /// Whether every lane runs IR block `b` (always true without `exchange`).
     fn all_lanes(&self, b: usize) -> bool {
         self.exchange.as_ref().is_none_or(|(_, _, all)| all.get(b).copied().unwrap_or(false))
@@ -13947,6 +14016,10 @@ impl<'a> Lower<'a> {
                 let (cond, taken, not_taken) = match self.x.st.bools.node(when) {
                     _ if self.x.st.wide.contains(&b) => {
                         let c = self.wave_wide(b, when).map_err(|w| unsupported(offset, w))?;
+                        (c, taken, not_taken)
+                    }
+                    _ if self.x.st.helped.contains(&b) => {
+                        let c = self.quad_wide(b, when).map_err(|w| unsupported(offset, w))?;
                         (c, taken, not_taken)
                     }
                     Some((atom, Bool::TRUE, Bool::FALSE)) => {

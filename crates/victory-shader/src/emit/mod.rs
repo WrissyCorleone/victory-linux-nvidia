@@ -163,6 +163,15 @@ pub fn helper_own() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_HELPER_OWN").is_none_or(|v| v != "0"))
 }
 
+/// Whether a pixel shader's helper lanes take their quad's way at a branch on a mask
+/// (`structure.rs` `helped_blocks`, `lower.rs` `quad_wide`). On unless
+/// `VICTORY_QUAD_BRANCHES=0`, which keeps every lane on its own bit, as before. Part of the
+/// translation: the shader cache keys on it (`victory-gpu`'s does).
+pub fn quad_branches() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_BRANCHES").is_none_or(|v| v != "0"))
+}
+
 /// Which of a translated program's group barriers wait for the whole
 /// group (`GroupMemoryBarrierWithGroupSync`); the others keep their memory
 /// fence and lose the wait. A wait that some thread of the group never

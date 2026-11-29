@@ -376,6 +376,17 @@ impl Bools {
         r
     }
 
+    /// `b` as it is without the quad expansion of `s_wqm` ([`Atom::Quad`] taken false): the
+    /// lanes that are in it without a quad-mate's help.
+    fn alone(&mut self, mut b: Bool) -> Bool {
+        for v in self.vars(b) {
+            if matches!(self.atoms[v as usize], Atom::Quad(_)) {
+                b = self.restrict(b, v, false, &mut Map::default());
+            }
+        }
+        b
+    }
+
     /// `b` with each atom that `known` decides replaced by its value.
     fn given(&mut self, mut b: Bool, known: Bool) -> Bool {
         for v in self.vars(b) {
@@ -437,6 +448,11 @@ pub struct Structured {
     /// Blocks whose closing branch the whole wave takes together ([`structure_wide`]): its
     /// `when` is still the lane's own bit; the wave goes by all of them.
     pub wide: HashSet<usize>,
+    /// Blocks whose closing branch the lanes of a quad take together, as a pixel's helper lanes
+    /// need it ([`helped_blocks`]): `when` is still the lane's own bit, and `quad_wide` decides
+    /// by the quad. Found only with no `wide` blocks and [`crate::emit::quad_branches`]; then
+    /// every `s_wqm` of a mask is all lanes too ([`Lanes::whole`]).
+    pub helped: HashSet<usize>,
     /// Per block closed by a branch on a lane mask: whether the console takes it when some
     /// lane's `when` holds (`true`) or when every lane's does (`false`).
     pub wave_any: Vec<Option<bool>>,
@@ -469,8 +485,15 @@ pub fn structure(program: &Program) -> Result<Structured, ShaderError> {
 /// run as two host waves, which exchange that decision and can then meet (a group barrier)
 /// inside the branch.
 pub fn structure_wide(program: &Program, wide: &HashSet<usize>) -> Result<Structured, ShaderError> {
+    let helped = if wide.is_empty() && crate::emit::quad_branches() {
+        helped_blocks(program)?
+    } else {
+        HashSet::new()
+    };
     let mut l = Lanes::new(program)?;
     l.wide = wide.clone();
+    l.whole = !helped.is_empty();
+    l.helped = helped;
     loop {
         let execs = l.masks_in_order();
         let cond = l.paths()?;
@@ -483,6 +506,40 @@ pub fn structure_wide(program: &Program, wide: &HashSet<usize>) -> Result<Struct
         }
         l.unresolved.extend(wrong);
         l.derived_phis.extend(new_derived);
+        l.reset();
+    }
+}
+
+/// [`Structured::helped`]: the branches that helper lanes take with their quad. Each pass
+/// uses what the last one found, until none is new.
+fn helped_blocks(program: &Program) -> Result<HashSet<usize>, ShaderError> {
+    let kept = program.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+        matches!(i.name(), "s_wqm_b32" | "s_wqm_b64")
+            && matches!(&i.fields, Fields::Sop { src, .. }
+                if !matches!(src.first(), Some(&Operand::Scalar { code, .. }) if code == EXEC))
+    });
+    if !kept {
+        return Ok(HashSet::new());
+    }
+    let mut l = Lanes::new(program)?;
+    loop {
+        l.masks_in_order();
+        let cond = l.paths()?;
+        let (wrong, new_derived) = l.check_joins(&cond);
+        if l.b.overflow {
+            return Err(TOO_LARGE);
+        }
+        let found = if wrong.is_empty() && new_derived.is_empty() {
+            l.helped_now()
+        } else {
+            Vec::new()
+        };
+        if wrong.is_empty() && new_derived.is_empty() && found.is_empty() {
+            return Ok(l.helped);
+        }
+        l.unresolved.extend(wrong);
+        l.derived_phis.extend(new_derived);
+        l.helped.extend(found);
         l.reset();
     }
 }
@@ -532,6 +589,12 @@ struct Lanes<'a> {
     active: HashSet<Value>,
     /// See [`Structured::wide`].
     wide: HashSet<usize>,
+    /// See [`Structured::helped`].
+    helped: HashSet<usize>,
+    /// Set once [`helped_blocks`] has found some: every `s_wqm` of a mask is then all lanes.
+    whole: bool,
+    /// Per block: the EXEC masks its instructions read or write, in order.
+    runs: Vec<Vec<Bool>>,
     /// SCC values of [`Self::scc_lane`] that are set when EVERY lane's bit is (`s_cmp_eq` of
     /// two masks: "no lane differs"); the others are set when some lane's is.
     scc_every: HashSet<Value>,
@@ -615,6 +678,9 @@ impl<'a> Lanes<'a> {
             when: vec![None; blocks.len()],
             active: HashSet::new(),
             wide: HashSet::new(),
+            helped: HashSet::new(),
+            whole: false,
+            runs: vec![Vec::new(); blocks.len()],
             scc_every: HashSet::new(),
             wave_any: vec![None; blocks.len()],
         })
@@ -628,6 +694,7 @@ impl<'a> Lanes<'a> {
         self.scc_lane.clear();
         self.scc_every.clear();
         self.wave_any.fill(None);
+        self.runs.iter_mut().for_each(Vec::clear);
         self.joins.clear();
         self.phi_joins.clear();
         self.phi_join_ids.clear();
@@ -676,10 +743,12 @@ impl<'a> Lanes<'a> {
                     let e = self.exec(inst);
                     execs[b][i] = Some(e);
                     now = Some(e);
+                    self.runs[b].push(e);
                 }
                 self.step(inst, now);
                 if let Some(k) = self.key(|r| inst.write(r), EXEC) {
                     now = self.masks.get(&k).or(self.other.get(&k)).copied();
+                    self.runs[b].extend(now);
                 }
             }
             if let Exit::Branch { .. } = p.blocks[b].exit
@@ -698,6 +767,18 @@ impl<'a> Lanes<'a> {
             // the wave's decision: it says nothing about this lane's own bit
             return c;
         }
+        if self.helped.contains(&q) {
+            // a helper lane takes the quad's way: only what the wave's decision proves of this
+            // lane's bit narrows it
+            return match (self.when[q], self.wave_any[q]) {
+                (Some(w), Some(false)) if taken => self.b.and(c, w),
+                (Some(w), Some(true)) if !taken => {
+                    let nw = self.b.not(w);
+                    self.b.and(c, nw)
+                }
+                _ => c,
+            };
+        }
         match self.when[q] {
             Some(w) if taken => self.b.and(c, w),
             Some(w) => {
@@ -706,6 +787,42 @@ impl<'a> Lanes<'a> {
             }
             None => c,
         }
+    }
+
+    /// The blocks that [`helped_blocks`] finds in this pass. In a branch whose wave goes along
+    /// (`taken` when [`Structured::wave_any`], else `not_taken`), a lane that its own bit sends
+    /// the other way is in the EXEC of that successor, but only through a quad-mate's `s_wqm`:
+    /// [`Bools::alone`] drops it.
+    fn helped_now(&mut self) -> Vec<usize> {
+        let mut found = Vec::new();
+        for b in 0..self.p.blocks.len() {
+            if self.helped.contains(&b) {
+                continue;
+            }
+            let (Some(when), Some(any)) = (self.when[b], self.wave_any[b]) else {
+                continue;
+            };
+            let Exit::Branch { taken, not_taken } = self.p.blocks[b].exit else {
+                continue;
+            };
+            let (along, apart) = if any {
+                (taken, self.b.not(when))
+            } else {
+                (not_taken, when)
+            };
+            if self.index[along] <= self.index[b] {
+                continue;
+            }
+            let runs = self.runs[along].clone();
+            let kept = runs.iter().any(|&e| {
+                let alone = self.b.alone(e);
+                self.b.and(e, apart) != Bool::FALSE && self.b.and(alone, apart) == Bool::FALSE
+            });
+            if kept {
+                found.push(b);
+            }
+        }
+        found
     }
 
     /// Joins whose constant fails on some edge, and joins that need another
@@ -860,6 +977,7 @@ impl<'a> Lanes<'a> {
             paired_masks: if self.p.wave64 { self.masks } else { Map::default() },
             active: self.active,
             wide: self.wide,
+            helped: self.helped,
             wave_any: self.wave_any,
             scc_some: self
                 .scc_lane
@@ -1123,6 +1241,15 @@ impl<'a> Lanes<'a> {
             }
             "wqm" => {
                 let a = arg(0, self)?;
+                if self.whole {
+                    // Helped blocks: an `s_wqm`'s lanes are all lanes ([`Structured::helped`]).
+                    return Some(SopMasks {
+                        dst: dst.map(|d| (d, Bool::TRUE)),
+                        exec: exec_out.map(|e| (e, Bool::TRUE)),
+                        derived,
+                        scc: Some(Bool::TRUE),
+                    });
+                }
                 let lo = dst.or(exec_out)?.0;
                 let born = self.born(lo);
                 let q = self.b.atom(Atom::Quad(lo), born);
@@ -1939,5 +2066,27 @@ mod tests {
                 .any(|&e| matches!(s.bools.support(e)[..], [Atom::Lane(_)])),
             "{edges:?}"
         );
+    }
+
+    #[test]
+    fn a_branch_whose_block_helper_lanes_run_is_helped() {
+        // The helper lanes of a quad with a lane in vcc run the block the branch skips.
+        let p = build(
+            &[
+                0x7D84_0080, // v_cmp_eq_u32 vcc, 0, v0
+                0xBE82_0A6A, // s_wqm_b64 s[2:3], vcc
+                0xBEFE_0402, // s_mov_b64 exec, s[2:3]
+                0xBF86_0001, // s_cbranch_vccz -> s_endpgm
+                0x7E02_0280, // v_mov_b32 v1, 0
+                S_ENDPGM,
+            ],
+            true,
+        );
+        let branch = p
+            .blocks
+            .iter()
+            .position(|b| matches!(b.exit, Exit::Branch { .. }))
+            .unwrap();
+        assert_eq!(helped_blocks(&p).unwrap(), HashSet::from([branch]));
     }
 }
