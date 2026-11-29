@@ -328,6 +328,17 @@ fn account_uma() -> bool {
 
 pub(crate) fn satisfied() -> u64 { SATISFIED.load(Ordering::Relaxed) }
 
+/// Title buffers given in place (no copy) since the start, by size (big:
+/// enough for a copy in the card's memory, [`cards`]) and by where their
+/// first page is (the PC's memory or the card's): count and bytes, as
+/// [big PC, big PC bytes, big card, big card bytes, small PC, small PC bytes,
+/// small card, small card bytes].
+static IN_PLACE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+pub(crate) fn in_place_census() -> [u64; 8] {
+    IN_PLACE.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
 static CARD_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// The bytes of the card's memory the texture queue leaves free for card
@@ -5833,6 +5844,9 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             && let Some(placed) = crate::um::place_for(key.0, len, false)
         {
             let mut direct = Shadow::placed(placed, key.0, len, false);
+            let at = usize::from(!big) * 4 + usize::from(crate::um::dedicated_vram(key.0 as usize, 1)) * 2;
+            IN_PLACE[at].fetch_add(1, Ordering::Relaxed);
+            IN_PLACE[at + 1].fetch_add(len, Ordering::Relaxed);
             if (account_uma() || crate::texture::action_memory::room_on()) && cards() && (card_limits().0..1 << 30).contains(&size) {
                 direct.saved_card = size;
                 SATISFIED.fetch_add(size,Ordering::Relaxed);
