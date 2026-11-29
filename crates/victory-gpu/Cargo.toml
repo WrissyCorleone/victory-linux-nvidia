@@ -16,7 +16,6 @@ victory-core.workspace = true
 victory-formats.workspace = true
 victory-pipeline.workspace = true
 victory-shader = { workspace = true, features = ["host"] }
-mimalloc = { version = "0.1", default-features = false, optional = true }
 
 [build-dependencies]
 blake3.workspace = true
@@ -27,14 +26,16 @@ tempfile.workspace = true
 [features]
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
-# mimalloc (MIT) as the global allocator instead of the Windows heap (off by default; the counting
-# allocator of diagnostics builds then wraps it).
-mimalloc = ["dep:mimalloc"]
+# mimalloc (MIT) as the process heap on Windows, on for the whole build (`port_heap`; without this
+# feature `VICTORY_PORT_HEAP=1` picks it at run time, and the default is the Windows heap).
+mimalloc = []
 
 [lints]
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
+mimalloc = "0.1.52"
+libmimalloc-sys = { version = "0.1.49", features = ["extended", "arena"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 windows = { workspace = true, features = [
     "Win32_Graphics_Direct3D",

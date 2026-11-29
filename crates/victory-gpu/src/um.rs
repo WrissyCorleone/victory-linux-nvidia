@@ -480,6 +480,7 @@ fn card_memory(memory: &MemoryProperties) -> Option<u32> {
 }
 
 fn load() -> Option<Um> {
+    crate::port_heap::said();
     if std::env::var("VICTORY_UNIFIED").is_ok_and(|v| v.trim() == "0") {
         return None;
     }

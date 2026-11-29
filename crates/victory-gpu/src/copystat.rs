@@ -442,12 +442,9 @@ fn big_blocks() -> String {
     if text.is_empty() { "none".into() } else { text.join(", ") }
 }
 
-/// The allocator the counting one is put in front of: mimalloc with the `mimalloc` feature, else
-/// the system's.
-#[cfg(feature = "mimalloc")]
-const INNER: mimalloc::MiMalloc = mimalloc::MiMalloc;
-#[cfg(not(feature = "mimalloc"))]
-const INNER: std::alloc::System = std::alloc::System;
+/// The allocator the counting one is put in front of: [`crate::port_heap::PortHeap`] (mimalloc when
+/// it is on, else the system's).
+const INNER: crate::port_heap::PortHeap = crate::port_heap::PortHeap;
 
 /// [`INNER`] with every block counted in [`OWN`] (two atomic
 /// additions per allocation and per release: diagnostics builds only).

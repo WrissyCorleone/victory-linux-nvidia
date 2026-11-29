@@ -28,11 +28,6 @@ mod capture;
 #[cfg(windows)]
 mod compose;
 pub mod console;
-/// mimalloc as the global allocator (`mimalloc` feature) where the counting allocator in `copystat`
-/// (diagnostics builds on Windows) is not built; that one wraps mimalloc itself when the feature is on.
-#[cfg(all(feature = "mimalloc", not(all(windows, feature = "diagnostics"))))]
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -65,6 +60,8 @@ mod port;
 mod port_cbv;
 #[cfg(windows)]
 pub mod port_descriptors;
+#[cfg(windows)]
+mod port_heap;
 #[cfg(windows)]
 mod port_journal;
 #[cfg(windows)]
