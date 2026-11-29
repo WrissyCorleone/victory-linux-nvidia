@@ -4738,6 +4738,8 @@ impl Host {
                         }
                         let bytes: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
                         crate::shadow::CARD_STATS[0].fetch_add(bytes, Ordering::Relaxed);
+                        #[cfg(feature = "diagnostics")]
+                        crate::shadow::split::note(crate::shadow::split::SENT + usize::from(shadow.written()), bytes);
                         crate::shadow::CARD_STATS[1].fetch_add(ranges.len() as u64, Ordering::Relaxed);
                         #[cfg(feature = "diagnostics")]
                         traffic::moved(traffic::UP, shadow.span(), ranges.iter().copied());
@@ -5193,6 +5195,10 @@ impl Host {
             CARD_STATS[5].fetch_add(1, Ordering::Relaxed);
             CARD_STATS[6].fetch_add(us, Ordering::Relaxed);
         }
+        #[cfg(feature = "diagnostics")]
+        for (shadow, lo, hi, _) in &pieces {
+            crate::shadow::split::note(crate::shadow::split::FETCHED + usize::from(shadow.written()), (hi - lo) as u64);
+        }
         let merging = crate::clock::Instant::now();
         let _merging = crate::timeline::span("landing: merging fetched pieces");
         let mut written = 0;
@@ -5484,6 +5490,10 @@ impl Host {
                 CARD_STATS[4].fetch_add(total, Ordering::Relaxed);
                 CARD_STATS[5].fetch_add(1, Ordering::Relaxed);
                 CARD_STATS[6].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
+            }
+            #[cfg(feature = "diagnostics")]
+            for &(i, lo, hi, _) in &pieces {
+                crate::shadow::split::note(crate::shadow::split::FETCHED + usize::from(plan.ranges[i].shadow.written()), (hi - lo) as u64);
             }
             if wide_merge() && pieces.len() >= 8 {
                 // The pieces are apart from one another (each its own bytes
@@ -9850,6 +9860,8 @@ impl Meter {
             // Copies in the card's memory (`crate::shadow::cards`).
             let card = crate::shadow::card_stats();
             #[cfg(feature = "diagnostics")]
+            let split = crate::shadow::split::take();
+            #[cfg(feature = "diagnostics")]
             let slow = crate::watch::slow_asks();
             // Over the same frames as the counts above.
             #[cfg(feature = "diagnostics")]
@@ -9958,13 +9970,42 @@ impl Meter {
                         per_frame(6) / 1e3
                     );
                 }
-                if crate::shadow::send_hashed() {
-                    let [marked_bytes, sent_bytes, hashing_us] = crate::shadow::send_hashed_stats();
+                #[cfg(feature = "diagnostics")]
+                if crate::shadow::cards() {
+                    use crate::shadow::split as sp;
+                    let per = |i: usize| split[i] as f64 / frames;
+                    let mb = |i: usize| split[i] as f64 / frames / 1e6;
+                    let made = sp::made_so_far();
                     tracing::info!(
-                        "copies in the card's memory, sends hashed (VICTORY_CARD_SEND_HASHED=1): per frame {:.1} MB marked to go up, {:.1} MB sent, hashing {:.2} ms",
-                        marked_bytes as f64 / frames / 1e6,
-                        sent_bytes as f64 / frames / 1e6,
-                        hashing_us as f64 / 1e3 / frames
+                        "copies in the card's memory, per frame: {:.2} MB sent up for copies no shader was declared to write, {:.2} MB for copies that were; \
+                         {:.2} MB fetched back for copies no shader wrote, {:.2} MB for copies that were written; \
+                         VICTORY_CARD_SEND_HASHED {}: {:.2} MB marked to go up, {:.2} MB kept, {:.0} us hashing, {:.0} pieces new or cleared, \
+                         {:.0} changed, {:.0} the same; hashes cleared a frame by writing {:.0}, under writes {:.0}, resend {:.0}, placed {:.0}, \
+                         merge {:.0}, relay {:.0}, land {:.0} pieces; buffers made so far: {} in place for shader writes ({:.1} MB), {} card copies \
+                         of buffers no shader was declared to write ({:.1} MB) (VICTORY_UM_CARD_READ_ONLY {})",
+                        mb(sp::SENT),
+                        mb(sp::SENT + 1),
+                        mb(sp::FETCHED),
+                        mb(sp::FETCHED + 1),
+                        if crate::shadow::send_hashed() { "on" } else { "off" },
+                        mb(sp::MARKED),
+                        mb(sp::KEPT),
+                        per(sp::HASH_US),
+                        per(sp::PIECES),
+                        per(sp::PIECES + 1),
+                        per(sp::PIECES + 2),
+                        per(sp::RESET),
+                        per(sp::RESET + 1),
+                        per(sp::RESET + 2),
+                        per(sp::RESET + 3),
+                        per(sp::RESET + 4),
+                        per(sp::RESET + 5),
+                        per(sp::RESET + 6),
+                        made[0],
+                        made[1] as f64 / 1e6,
+                        made[2],
+                        made[3] as f64 / 1e6,
+                        if crate::shadow::um_card_read_only() { "on" } else { "off" },
                     );
                 }
                 tracing::info!(

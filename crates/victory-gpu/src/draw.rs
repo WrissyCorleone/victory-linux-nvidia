@@ -1138,7 +1138,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         let view = host.mirror(index, heap.handle(index)?, true)?;
         // The copy the slot shows (`buffer_copy`), not the one the
         // view's range alone would find.
-        let (shadow, address, len) = crate::descriptor::host::buffer_copy(&view)?;
+        let (shadow, address, len) = crate::descriptor::host::buffer_copy_for(&view, view_kind(&view) == Some(ResourceType::Uav))?;
         #[cfg(feature = "diagnostics")]
         if host.shows(index, &shadow.buffer) == Some(false) {
             HEAP_VIEWS_ELSEWHERE.fetch_add(1, Ordering::Relaxed);
@@ -2263,7 +2263,7 @@ impl State {
                 continue;
             };
             crate::um::cpu_pointer(address, 1, "writable root address");
-            if let Some(shadow) = crate::shadow::find(address, 1) {
+            if let Some(shadow) = crate::shadow::find_for(address, 1, true) {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(address, shadow.left(address), self.pipeline);
                 shadow.gpu_writes(list, address, shadow.left(address));
@@ -2664,7 +2664,7 @@ impl State {
                 .map_or(u64::MAX, |mb| mb << 20)
         });
         let find = |a: u64| {
-            let s = crate::shadow::find(a, 1)?;
+            let s = crate::shadow::find_for(a, 1, writes)?;
             // SAFETY: a live buffer.
             let flags = unsafe { s.buffer.GetDesc() }.Flags;
             if flags.0 & UNORDERED == 0 {
@@ -5666,7 +5666,7 @@ fn readable_inner(list: &HostList, kind: ResourceType, view: &View, precise: boo
     let view = placed.as_ref().unwrap_or(view);
     // Buffer views read title memory: their range is copied at submission;
     // what shaders write through unordered access goes back to it after.
-    if let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy(view) {
+    if let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy_for(view, kind == ResourceType::Uav) {
         shadow.refresh(list, address, len);
         if kind == ResourceType::Uav {
             // A shader that cannot store to buffers leaves the range as
