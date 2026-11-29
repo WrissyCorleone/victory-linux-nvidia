@@ -164,12 +164,14 @@ pub fn helper_own() -> bool {
 }
 
 /// Whether a pixel shader's helper lanes take their quad's way at a branch on a mask
-/// (`structure.rs` `helped_blocks`, `lower.rs` `quad_wide`). On unless
-/// `VICTORY_QUAD_BRANCHES=0`, which keeps every lane on its own bit, as before. Part of the
-/// translation: the shader cache keys on it (`victory-gpu`'s does).
+/// (`structure.rs` `helped_blocks`, `lower.rs` `quad_wide`): `VICTORY_QUAD_BRANCHES=1`, off by
+/// default, which keeps every lane on its own bit, as before. BROKEN for Grand Theft Auto VI:
+/// with it on, a pixel shader's export becomes conditional (`export`: "a conditional export"),
+/// its translation is refused and pipeline preparation stops (warm lz-quad, 2026-11-29). Part
+/// of the translation: the shader cache keys on it (`victory-gpu`'s does).
 pub fn quad_branches() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_BRANCHES").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_BRANCHES").is_some_and(|v| v == "1"))
 }
 
 /// Which of a translated program's group barriers wait for the whole

@@ -150,8 +150,8 @@ fn build() -> [u8; 32] {
         if victory_shader::emit::early_depth_on() {
             bytes.extend_from_slice(b"VICTORY_EARLY_DEPTH=1");
         }
-        // Quad-wide branches of pixel shaders (`VICTORY_QUAD_BRANCHES=0`: not). Only when on,
-        // so the translations `=0` makes keep the key they were cached under.
+        // Quad-wide branches of pixel shaders (`VICTORY_QUAD_BRANCHES=1`; off by default). Only
+        // when on, so the translations made without it keep the key they were cached under.
         if victory_shader::emit::quad_branches() {
             bytes.extend_from_slice(b"VICTORY_QUAD_BRANCHES=1");
         }
