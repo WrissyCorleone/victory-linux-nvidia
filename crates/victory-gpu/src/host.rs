@@ -7672,6 +7672,10 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
+            // Title memory in place is read by the card where it is.
+            if shadow.in_place() {
+                crate::um::lazy::want(address, len);
+            }
             deferred
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len));
@@ -7703,7 +7707,10 @@ impl HostList {
     }
 
     pub(crate) fn defer_page_write(&self, at: usize, len: usize) {
-        if len != 0 { self.deferred().page_writes.add(at, len); }
+        if len != 0 {
+            crate::um::lazy::want(at, len);
+            self.deferred().page_writes.add(at, len);
+        }
     }
 
     pub(crate) fn defer_placed_write(
@@ -7718,6 +7725,7 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.gpu_written.insert(key) || !declare_once() {
+            crate::um::lazy::want(address, len);
             deferred.placed_writes.push((address, address + len));
         }
     }
@@ -9463,7 +9471,28 @@ fn read_sparse(src: *const u8, dst: *mut u8, len: usize, site: &'static std::pan
     while offset < len {
         let at = src.wrapping_add(offset);
         let to = dst.wrapping_add(offset);
-        let remaining = len - offset;
+        let mut remaining = len - offset;
+        if crate::um::lazy::touches(at as usize, remaining) {
+            let (piece, n) = crate::um::lazy::run(at as usize, remaining);
+            match piece {
+                crate::um::lazy::Piece::Through(_) => {
+                    if !read(at, to, n) {
+                        read_pieces(at, to, n, site);
+                    } else if crate::um::measure_reads() { crate::um::count_read(site, at as usize, n); }
+                    offset += n;
+                    continue;
+                }
+                crate::um::lazy::Piece::Hole => {
+                    #[cfg(feature = "diagnostics")]
+                    crate::copystat::add(crate::copystat::C::Unmapped, n as u64);
+                    // SAFETY: this path is only used with a writable host destination.
+                    unsafe { to.write_bytes(0, n) };
+                    offset += n;
+                    continue;
+                }
+                crate::um::lazy::Piece::Plain => remaining = n,
+            }
+        }
         // SAFETY: the query inspects an address and fills a local structure.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let size = unsafe { VirtualQuery(at.cast(), &mut info, size_of_val(&info)) };
@@ -9471,7 +9500,8 @@ fn read_sparse(src: *const u8, dst: *mut u8, len: usize, site: &'static std::pan
             .saturating_sub(at as usize).min(remaining);
         if size != size_of_val(&info) || n == 0 {
             read_pieces(at, to, remaining, site);
-            break;
+            offset += remaining;
+            continue;
         }
         if info.State != MEM_COMMIT || info.Protect == PAGE_NOACCESS {
             #[cfg(feature = "diagnostics")]

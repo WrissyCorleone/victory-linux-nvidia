@@ -422,13 +422,68 @@ pub(crate) fn on() -> bool {
 /// of the destination cannot be written; then some of the bytes may have
 /// been copied.
 ///
+/// Where either range has pages of the lazy table (`crate::um::lazy`), the
+/// copy goes by stretches ([`through`]): bound pages are read and written in
+/// their pool's window, and a hole fails the copy.
+///
 /// # Safety
 /// Of the two ranges, what is not title memory must be valid, and no Rust
 /// reference may cover the destination. [`on`] must have been asked.
 pub(crate) unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    if crate::um::lazy::touches(src as usize, len) || crate::um::lazy::touches(dst as usize, len) {
+        // SAFETY: the caller's.
+        return unsafe { through(dst, src, len) };
+    }
     // SAFETY: a fault on either side leaves through the failing exit
     // ([`failing_exit`]); the rest is the caller's.
     unsafe { victory_safe_copy(dst, src, len) != 0 }
+}
+
+/// [`copy`] of a range with pages of the lazy table: a stretch of each side
+/// at a time, as far as both are one thing. A write into a pool's window
+/// does not fault into a guard the title's address has on the page, so the
+/// guards of [`crate::watch`] are told of it ([`crate::watch::written_through`]).
+///
+/// # Safety
+/// As [`copy`]'s.
+unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    use crate::um::lazy::{Piece, read_through, refused, run, wrote_through};
+    let mut done = 0;
+    while done < len {
+        let (from, n) = run(src as usize + done, len - done);
+        let (to, m) = run(dst as usize + done, len - done);
+        let n = n.min(m);
+        let from = match from {
+            Piece::Plain => src as usize + done,
+            Piece::Through(window) => {
+                read_through(n);
+                window
+            }
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        let (to, told) = match to {
+            Piece::Plain => (dst as usize + done, false),
+            Piece::Through(window) => (window, true),
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        // SAFETY: a window is mapped for good; a fault in a plain stretch
+        // leaves through the failing exit.
+        if unsafe { victory_safe_copy(to as *mut u8, from as *const u8, n) } == 0 {
+            return false;
+        }
+        if told {
+            wrote_through(n);
+            crate::watch::written_through(dst as usize + done, n);
+        }
+        done += n;
+    }
+    true
 }
 
 pub(crate) unsafe fn read_wc(dst: *mut u8, src: *const u8, len: usize) -> bool {

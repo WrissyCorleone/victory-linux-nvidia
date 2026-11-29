@@ -576,6 +576,32 @@ pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File
     )
 }
 
+// Kernel reads of title memory. A page of the title's that the lazy table has
+// bound (`victory_gpu::um::lazy`) and the title has not yet touched is not
+// mapped for the processor, and the kernel does not fault into it: a write
+// of the buffer would fail. So its pages are made first. Hooked only with
+// lazy pages asked for (`module`).
+
+pub extern "system" fn WriteFile(
+    file: *mut c_void,
+    buffer: *const u8,
+    len: u32,
+    written: *mut u32,
+    overlapped: *mut c_void,
+) -> i32 {
+    victory_gpu::kernel_will_read(buffer as usize, len as usize);
+    host!("kernel32.dll", "WriteFile": extern "system" fn(*mut c_void, *const u8, u32, *mut u32, *mut c_void) -> i32)(
+        file, buffer, len, written, overlapped,
+    )
+}
+
+pub extern "C" fn fwrite(buffer: *const u8, size: usize, count: usize, stream: File) -> usize {
+    victory_gpu::kernel_will_read(buffer as usize, size.saturating_mul(count));
+    host!("ucrtbase.dll", "fwrite": extern "C" fn(*const u8, usize, usize, File) -> usize)(
+        buffer, size, count, stream,
+    )
+}
+
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
     match narrow(path) {
         Some(p) => host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
@@ -707,7 +733,7 @@ extern "C" fn fiopen(path: *const c_char, mode: i32, protection: i32) -> File {
 }
 
 pub(crate) fn module() -> HleModule {
-    HleModule {
+    let mut module = HleModule {
         name: "files",
         dlls: &[
             "kernel32.dll",
@@ -761,7 +787,12 @@ pub(crate) fn module() -> HleModule {
                 address: fiopen_wide as *const () as usize,
             },
         ],
+    };
+    if victory_gpu::um::lazy::asked() {
+        module.exports.push(hle_export!(WriteFile));
+        module.exports.push(hle_export!(fwrite));
     }
+    module
 }
 
 #[cfg(test)]

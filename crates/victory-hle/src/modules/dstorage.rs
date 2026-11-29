@@ -1618,6 +1618,12 @@ fn into_destination(
     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     if request.options & PAGE_DESTINATION == 0 {
+        // Bound pages of the lazy table are not all mapped for the processor,
+        // and the kernel does not fault into the ones that are not: written
+        // in their pool's window.
+        if victory_gpu::um::lazy::bound(request.destination as usize, len) {
+            return into_bound(request.destination as usize, len, fill);
+        }
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first, and until the
         // bytes are there.
@@ -1662,6 +1668,43 @@ fn into_destination(
             "dstorage: a destination's page list changed during the write; written to its new pages too"
         );
         pages = now;
+    }
+    Ok(())
+}
+
+/// [`into_destination`] for a raw destination all of whose pages are bound in
+/// the lazy table: where they are one piece of one pool the data is written
+/// into its window, else it is made beside and put in by the copy that goes
+/// by the table.
+fn into_bound(
+    at: usize,
+    len: usize,
+    mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
+) -> Result<(), HRESULT> {
+    let filled = match victory_gpu::um::lazy::linear(at, len) {
+        // SAFETY: `len` bytes of a pool's window, mapped for good, and nothing
+        // else writes the destination until completion.
+        Some(window) => fill(unsafe { std::slice::from_raw_parts_mut(window as *mut u8, len) }),
+        None => {
+            let mut data = vec![0; len];
+            fill(&mut data).and_then(|n| {
+                if n <= len && !victory_gpu::um::lazy::put(at, &data[..n]) {
+                    tracing::warn!(at = format_args!("{at:#x}"), len, "dstorage: a destination's pages were unmapped during the write; its request fails");
+                    return Err(E_INVALIDARG);
+                }
+                Ok(n)
+            })
+        }
+    };
+    let n = match filled { Ok(n) if n <= len => n, Ok(_) => return Err(E_INVALIDARG), Err(e) => {
+        victory_gpu::kernel_will_write(at, len);
+        return Err(e);
+    } };
+    // As in `into_destination`.
+    if super::xmem::stream_notice() {
+        victory_gpu::stream_completed(at, n);
+    } else {
+        victory_gpu::title_memory_written(at, n, false);
     }
     Ok(())
 }

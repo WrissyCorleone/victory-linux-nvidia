@@ -2255,6 +2255,7 @@ impl State {
         let cpu = crate::um::cpu_ask(address, 4, "root buffer");
         if cpu && writable { crate::um::cpu_pointer(address, 1, "writable pointer in root constants"); }
         let address = if address == 0 || ((!cpu || writable) && crate::um::covers(address, 4)) {
+            crate::um::lazy::want_onward(address as usize);
             address
         } else {
             *self.root_side.entry(address).or_insert_with(|| crate::records::copy_aside(list, address, 16 << 10).unwrap_or_else(|| {
@@ -2502,6 +2503,7 @@ impl State {
                 once!(table = format_args!("{table:#x}"), "a descriptor table outside the card's first reach of title memory reads nothing");
                 continue;
             };
+            crate::um::lazy::want(table as usize, bytes as usize);
             if let Some(offset) = self.scan(list, c, group, table, Some(direct as u32), compute) {
                 made.push((group.slot, offset));
             }

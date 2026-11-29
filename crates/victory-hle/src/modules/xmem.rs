@@ -201,6 +201,13 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     if !at.is_null() && spanned {
         victory_gpu::um::reservation(at as usize, size, reserved && flags & (0x20 | GRAPHICS) == 0x21);
+        if reserved {
+            victory_gpu::um::lazy::reserved(at as usize, size);
+        }
+    }
+    // Committed in a reservation: ordinary memory, whatever is bound there.
+    if !at.is_null() && !base.is_null() && kind & MEM_COMMIT != 0 {
+        victory_gpu::um::lazy::eager(at as usize, size, true);
     }
     if !at.is_null() && backed {
         back(at as usize, asked_size.next_multiple_of(4096), asked & 0x400 != 0);
@@ -291,6 +298,20 @@ pub extern "system" fn XMemVirtualQuery(
             return 0;
         }
         let info = &mut *out;
+        // Bound pages the title has not touched are not committed to the host:
+        // they are to the title (`victory_gpu::um::lazy`).
+        let page = address as usize & !(PAGE - 1);
+        if info.host.State != MEM_COMMIT
+            && process == GetCurrentProcess()
+            && victory_gpu::um::lazy::state(page) == victory_gpu::um::lazy::Kind::Pending
+        {
+            const MEM_PRIVATE: u32 = 0x2_0000;
+            info.host.BaseAddress = page as *mut c_void;
+            info.host.RegionSize = victory_gpu::um::lazy::bound_run(page, 1 << 30).max(PAGE);
+            info.host.State = MEM_COMMIT;
+            info.host.Protect = PAGE_READWRITE;
+            info.host.Type = MEM_PRIVATE;
+        }
         info.flags = if info.host.State == MEM_COMMIT {
             GRAPHICS
         } else {
@@ -476,6 +497,11 @@ fn unified() -> bool {
 
 fn hide(at: usize, len: usize, unified: bool) -> bool {
     if unified {
+        // Bound in the lazy table: unbound there, and the pages that were made
+        // real are placeholders again.
+        if let Some(gone) = victory_gpu::um::lazy::unbind(at, len) {
+            return gone;
+        }
         victory_gpu::um::unalias(at, len);
         return unsafe { VirtualFree(at as *mut c_void, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) } != 0;
     }
@@ -522,6 +548,11 @@ fn reserve_alias(base: usize, len: usize, own: bool) -> bool {
 }
 
 fn show_unified(base: usize, len: usize, id: u32, index: usize, own: bool) -> bool {
+    // Bound in the lazy table where it takes the pages: made real for the
+    // processor when the title touches them, no placeholder cut for them now.
+    if let Some(shown) = victory_gpu::um::lazy::bind(id, (index * PAGE) as u64, len, base) {
+        return shown;
+    }
     if !reserve_alias(base, len, own) { return false; }
     if !victory_gpu::um::alias(id, (index * PAGE) as u64, len, base) {
         tracing::warn!(address = format_args!("{base:#x}"), len, "unified pages not shown by the driver");
@@ -887,8 +918,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     // For the GPU side's in-place census: only a committed section can be
     // opened as a host heap.
     victory_gpu::title_memory_section(handle as usize, size as u64, on_wine());
-    if let Some((_, window)) = unified {
+    if let Some((id, window)) = unified {
         victory_gpu::title_memory_section_window(handle as usize, window);
+        victory_gpu::um::lazy::warm_pool(id);
     }
     let section = Arc::new(Section {
         handle,
@@ -2279,6 +2311,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
             unback(address as usize);
             victory_gpu::um::span_gone(address as usize);
         }
+        victory_gpu::um::lazy::eager(address as usize, size, false);
         victory_gpu::title_memory_freed(address as usize, size);
     }
     // SAFETY: the title's own arguments.
@@ -2331,7 +2364,11 @@ extern "system" fn title_virtual_alloc(address: *mut c_void, size: usize, kind: 
             return at;
         }
     }
-    unsafe { VirtualAlloc(address, size, kind, protect) }
+    let at = unsafe { VirtualAlloc(address, size, kind, protect) };
+    if !at.is_null() && !address.is_null() && kind & MEM_COMMIT != 0 {
+        victory_gpu::um::lazy::eager(at as usize, size, true);
+    }
+    at
 }
 
 pub(crate) fn module() -> HleModule {

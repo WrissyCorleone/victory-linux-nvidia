@@ -30,8 +30,49 @@ fn release(at: usize) -> bool {
     unsafe { VirtualFree(at as *mut _, PAGE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != 0 }
 }
 
+/// [`run`] where the lazy table (`victory_gpu::um::lazy`) takes the pages:
+/// bound there, or unbound, with nothing made for the processor now (the
+/// first touch of a page does that), and what is noted of the pages as the
+/// plain way notes it. `None` if the table does not take them (not in use, or
+/// the title committed memory of its own there): they are mapped the plain way.
+fn lazily(physical: &mut Physical, ops: &[Op], mode: Mode) -> Option<Result<(), bool>> {
+    if !victory_gpu::um::lazy::live() {
+        return None;
+    }
+    let (base, len) = (ops[0].at, ops.len() * PAGE);
+    if mode != Mode::Open {
+        victory_gpu::title_memory_unmapping(base, len);
+    }
+    let Some(first) = &ops[0].slice else {
+        let gone = victory_gpu::um::lazy::unbind(base, len)?;
+        for op in ops {
+            if let Some((n, old)) = physical.views.remove(&op.at) { shown_mut().forget(op.at, n, &old); }
+        }
+        return Some(if gone { Ok(()) } else { Err(false) });
+    };
+    if !victory_gpu::um::lazy::bind(first.section.um?, (first.index * PAGE) as u64, len, base)? {
+        return Some(Err(true));
+    }
+    for op in ops {
+        let s = op.slice.as_ref().unwrap();
+        if let Some((n, old)) = physical.views.insert(op.at, (PAGE, s.clone())) { shown_mut().forget(op.at, n, &old); }
+        shown_mut().note(op.at, PAGE, s);
+        physical.holes.remove(&op.at);
+    }
+    victory_gpu::title_memory_remapped(base, len);
+    for op in ops {
+        let s = op.slice.as_ref().unwrap();
+        victory_gpu::title_memory_view(op.at, PAGE, s.section.handle as usize, (s.index * PAGE) as u64);
+    }
+    Some(Ok(()))
+}
+
 fn run(physical: &mut Physical, ops: &[Op], mode: Mode) -> Result<(), bool> {
     if mode == Mode::Empty { return Ok(()); }
+    if let Some(done) = lazily(physical, ops, mode) {
+        if done.is_ok() { counted(ops, mode); }
+        return done;
+    }
     let base = ops[0].at;
     let len = ops.len() * PAGE;
     if mode == Mode::Open {
@@ -74,12 +115,16 @@ fn run(physical: &mut Physical, ops: &[Op], mode: Mode) -> Result<(), bool> {
         }
         if !ok { return Err(false); }
     }
+    counted(ops, mode);
+    Ok(())
+}
+
+fn counted(ops: &[Op], mode: Mode) {
     static CALLS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     let pages = CALLS[0].fetch_add(ops.len() as u64, Ordering::Relaxed) + ops.len() as u64;
     if mode == Mode::Replace { CALLS[2].fetch_add(ops.len() as u64, Ordering::Relaxed); }
     let runs = CALLS[1].fetch_add(1, Ordering::Relaxed) + 1;
     if runs.is_power_of_two() { tracing::info!(pages, runs, replacements = CALLS[2].load(Ordering::Relaxed), "unified page binding runs"); }
-    Ok(())
 }
 
 pub(super) fn apply(physical: &mut Physical, ops: Vec<Op>) -> bool {

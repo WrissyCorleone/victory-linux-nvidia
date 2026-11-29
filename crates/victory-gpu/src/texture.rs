@@ -1594,7 +1594,9 @@ impl Staging {
             last.partial = None;
             last.checked_vram = Some(crate::frame::current());
         }
-        if vram || through_copy() || (card::on() && crate::um::touches_card(start, size)) {
+        let window = crate::um::lazy::linear(start, size);
+        let scattered = window.is_none() && crate::um::lazy::there(start, size).is_some();
+        if vram || through_copy() || scattered || (card::on() && crate::um::touches_card(start, size)) {
             return with_title(self.memory, size, |tiled| {
                 let hash = digest(tiled);
                 #[cfg(feature = "diagnostics")]
@@ -1613,8 +1615,10 @@ impl Staging {
             });
         }
         // SAFETY: committed memory of the texture's layout size, and it
-        // stays committed while `_mapped` is held.
-        let tiled = unsafe { std::slice::from_raw_parts(self.memory, size) };
+        // stays committed while `_mapped` is held: the pool's window where
+        // the lazy table has the texture in one piece of one, which is
+        // mapped for good.
+        let tiled = unsafe { std::slice::from_raw_parts(window.map_or(self.memory, |window| window as *const u8), size) };
         if crate::um::measure_reads() { crate::um::count_read(std::panic::Location::caller(), start, size); }
         let hash = digest(tiled);
         #[cfg(feature = "diagnostics")]
@@ -2018,6 +2022,11 @@ pub(crate) fn gpu_mapped(at: *const u8, len: usize) -> bool {
 #[track_caller]
 pub(crate) fn committed(at: *const u8, len: usize) -> bool {
     let _cost = cost(0);
+    // What the lazy table has bound is there, and where it keeps a hole it is
+    // not: to the kernel a page bound and not yet touched is a placeholder.
+    if let Some(there) = crate::um::lazy::there(at as usize, len) {
+        return there;
+    }
     if by_query() {
         return committed_by_query(at, len);
     }
@@ -2050,8 +2059,43 @@ fn by_query() -> bool {
 /// trimmed), and a one-byte read through the kernel says.
 /// A page that is committed and may not be read counts as not there, which
 /// is what the callers ask for: they read or write the memory next.
+///
+/// Pages of the lazy table count by it, not by the kernel's view of them: a
+/// bound page is there, a hole is not (`crate::um::lazy::run`).
 #[track_caller]
 fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
+    const KERNEL_PAGE: usize = 4096;
+    if !crate::um::lazy::touches(at, len) {
+        return readable_plain(at, len, all);
+    }
+    let of = at.saturating_add(len - 1) / KERNEL_PAGE - at / KERNEL_PAGE + 1;
+    let (mut there, mut done) = (0, 0);
+    while done < len {
+        let (piece, n) = crate::um::lazy::run(at + done, len - done);
+        let pages = (at + done + n - 1) / KERNEL_PAGE - (at + done) / KERNEL_PAGE + 1;
+        match piece {
+            crate::um::lazy::Piece::Through(_) => there += pages,
+            crate::um::lazy::Piece::Hole => {
+                if all {
+                    return (there, of);
+                }
+            }
+            crate::um::lazy::Piece::Plain => {
+                let (found, asked) = readable_plain(at + done, n, all);
+                there += found;
+                if all && found != asked {
+                    return (there, of);
+                }
+            }
+        }
+        done += n;
+    }
+    (there.min(of), of)
+}
+
+/// [`readable`] of kernel pages only, none of them the lazy table's.
+#[track_caller]
+fn readable_plain(at: usize, len: usize, all: bool) -> (usize, usize) {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     const KERNEL_PAGE: usize = 4096;

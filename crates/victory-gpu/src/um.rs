@@ -11,6 +11,7 @@ use windows_sys::Win32::System::Memory as mem;
 use crate::inplace::Placed;
 
 mod cpu_reservation;
+pub mod lazy;
 pub(crate) use cpu_reservation::{cpu_ask, cpu_pointer};
 
 const K64: usize = 64 << 10;
@@ -35,6 +36,8 @@ const HOST_COHERENT: u32 = 4;
 const HOST_CACHED: u32 = 8;
 const READ_WRITE: u32 = 3;
 const ALIAS_SPACE: u32 = 0x8000_0000;
+const HIDDEN: u32 = 0x4000_0000;
+const REVEAL: u32 = 0x2000_0000;
 const STRIDE: usize = 2 << 30;
 const CHUNK: usize = 0xf000_0000;
 
@@ -358,11 +361,22 @@ pub(crate) fn gpu_at(at: u64, len: u64) -> Option<u64> {
     }
     match MIRROR_GPU.get(chunk)?.load(Ordering::Acquire) {
         0 => None,
-        gpu => Some(gpu + (at - base)),
+        gpu => {
+            lazy::want(at as usize, len as usize);
+            Some(gpu + (at - base))
+        }
     }
 }
 
 pub(crate) fn mirror_at(at: u64, len: u64) -> Option<(ID3D12Resource, u64)> {
+    let found = mirror_found(at, len)?;
+    // With no lock of `Um`'s held: showing a page takes the page's, and a
+    // mapping holds that while it takes `Um`'s.
+    lazy::want(at as usize, len as usize);
+    Some(found)
+}
+
+fn mirror_found(at: u64, len: u64) -> Option<(ID3D12Resource, u64)> {
     if !covers(at, len) {
         return None;
     }
@@ -595,6 +609,9 @@ fn load() -> Option<Um> {
         tracing::info!("unified memory: the driver does not take the title's address space; copies as before");
         return None;
     }
+    // Pages are bound lazily if asked for and the driver can map on demand;
+    // otherwise whole at the title's calls, as before.
+    lazy::start(&um);
     tracing::info!(ram, ?vram, "unified memory: title graphics memory is the card driver's own, shown to the title where it asks");
     Some(um)
 }
@@ -648,12 +665,26 @@ impl Um {
     }
 
     fn show(&self, memory: u64, offset: u64, len: usize, at: usize) -> bool {
+        self.show_as(memory, offset, len, at, READ_WRITE)
+    }
+
+    /// Shown to the card alone: what the processor has at `at` stays.
+    fn show_card(&self, memory: u64, len: usize, at: usize) -> bool {
+        self.show_as(memory, 0, len, at, 0)
+    }
+
+    /// Shows the card what a mapping of `HIDDEN` kept from it.
+    fn reveal(&self, at: usize, len: usize) -> bool {
+        self.show_as(self.anchor, 0, len, at, REVEAL)
+    }
+
+    fn show_as(&self, memory: u64, offset: u64, len: usize, at: usize, protection: u32) -> bool {
         let alias = AliasInfo {
             kind: MEMORY_ALIAS_INFO_RADV,
             next: std::ptr::null(),
             address: at as *mut c_void,
             size: 0,
-            protection: READ_WRITE,
+            protection,
         };
         let info = MapInfo { kind: MEMORY_MAP_INFO, next: (&raw const alias).cast(), flags: 0, memory, offset, size: len as u64 };
         let mut out = std::ptr::null_mut();
@@ -702,6 +733,7 @@ pub fn pool(bytes: u64, combined: bool) -> Option<(u32, usize)> {
         state.pools[id] = pool;
     }
     STATS[if vram { 1 } else { 0 }].fetch_add(bytes, Ordering::Relaxed);
+    lazy::pool_opened(id, window, bytes);
     tracing::debug!(id, kb = bytes >> 10, vram, "unified memory: a pool of title memory in the card driver's own");
     Some((id as u32, window))
 }
@@ -725,11 +757,19 @@ pub fn pool_gone(id: u32) {
         if was_vram {
             LIVE_VRAM.fetch_sub(bytes, Ordering::Relaxed);
         }
+        let _closed = lazy::pool_closing(id as usize);
         unsafe { (um.free)(um.device, memory, std::ptr::null()) };
     }
 }
 
 pub fn alias(id: u32, offset: u64, len: usize, at: usize) -> bool {
+    map(id, offset, len, at, READ_WRITE)
+}
+
+/// [`alias`] with the protection the driver is asked for: `READ_WRITE` for
+/// pages the processor and the card both have at once, what `lazy::bind`
+/// says for pages made when they are touched.
+fn map(id: u32, offset: u64, len: usize, at: usize, protection: u32) -> bool {
     let Some(um) = get() else {
         return false;
     };
@@ -744,7 +784,7 @@ pub fn alias(id: u32, offset: u64, len: usize, at: usize) -> bool {
     let vram = pool.vram;
     forget(um, &mut state, at, len);
     state.touched(at, len);
-    if !um.show(memory, offset, len, at) {
+    if !um.show_as(memory, offset, len, at, protection) {
         return false;
     }
     if vram {
@@ -815,6 +855,7 @@ fn forget(um: &Um, state: &mut State, at: usize, len: usize) {
                 LIVE_VRAM.fetch_sub(pool.bytes, Ordering::Relaxed);
             }
             state.pools[id as usize] = None;
+            let _closed = lazy::pool_closing(id as usize);
             unsafe { (um.free)(um.device, memory, std::ptr::null()) };
         }
     }
@@ -879,10 +920,17 @@ pub fn span_gone(at: usize) {
         return;
     };
     let mut state = um.state();
-    if let Some(len) = state.cpu_spans.remove(&at) { cpu_reservation::registered(at, len, false); }
+    let mut gone = 0;
+    if let Some(len) = state.cpu_spans.remove(&at) {
+        cpu_reservation::registered(at, len, false);
+        gone = len;
+    }
     if let Some(len) = state.spans.remove(&at) {
         recover(&state, at, len);
+        gone = gone.max(len);
     }
+    drop(state);
+    lazy::released(at, gone);
 }
 
 pub fn holds(at: usize, len: usize) -> bool {
@@ -1475,6 +1523,9 @@ pub(crate) fn line() -> Option<String> {
         (state.pools.iter().flatten().count(), state.views.len())
     };
     let [skipped, partial, misses, read] = crate::texture::version_counts();
+    if let Some(line) = lazy::line() {
+        tracing::info!("{line}");
+    }
     Some(format!(
         "unified memory: {} MB in RAM, {} MB in VRAM in {pools} pools shown at {views} places; {} maps, {} unmaps; on the card {} ({} refused); {} title buffers and windows in place, {} of 64 KiB or more left to copies; {} MiB streamed from VRAM, {} MiB of duplicate texture checks skipped; texture versions: {} MiB skipped, {} MiB read, {partial} partial updates, {misses} audit misses",
         s[0] >> 20,

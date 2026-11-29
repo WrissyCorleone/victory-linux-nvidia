@@ -218,6 +218,7 @@ fn row(at: usize, view: Option<&View>) {
     let words = match view.map(|view| (kind(view), view)) {
         Some((Kind::Buffer, view)) => match range(view) {
             Some((start, len)) => {
+                crate::um::lazy::want(start as usize, len as usize);
                 crate::um::cpu_pointer(start, len, "raw address in record");
                 [start as u32, (start >> 32) as u32, len.min(u64::from(u32::MAX)) as u32, crate::descriptor::host::slot_word(view)]
             },
@@ -520,9 +521,11 @@ pub(crate) fn describe(view: &View, i: u32, generation: u32) -> u32 {
             if let Some((start, bytes)) = range(view)
                 && start != 0
                 && bytes != 0
-                && !covered(start, bytes)
             {
-                word |= UNCOVERED;
+                crate::um::lazy::want(start as usize, bytes as usize);
+                if !covered(start, bytes) {
+                    word |= UNCOVERED;
+                }
             }
             if typed(view)
                 && let Some(c) = canon()
