@@ -1,6 +1,8 @@
-# coastingVI | xmem
+# VIctory — Linux (AMD, Proton)
 
-A **Linux AMD** unified-memory fork of [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (built on [VIctory](https://github.com/Marvisak/VIctory)), tuned for RDNA 4 (RX 9070 XT / Mesa RADV 26.3.1), **Proton**, VRAM headroom, streaming stability, and desktop UX.
+A **Linux AMD** unified-memory build of [VIctory](https://github.com/Marvisak/VIctory), by way of [coasting](https://codeberg.org/erry/coasting) and [VIctory-xmem](https://github.com/lobomfz/VIctory-xmem), for running your own dump of an Xbox Series title (here *Americas*, Grand Theft Auto VI) under **Proton** with a patched Mesa RADV.
+
+**Installation:** step-by-step for Debian/Ubuntu, Fedora and Arch bases in [docs/INSTALL-linux.md](docs/INSTALL-linux.md). The section below is the original reference setup.
 
 ### How it works on Linux
 - Everything runs natively on **Linux** using **Proton** (e.g. `proton-cachyos-slr` or `GE-Proton`) + an isolated, patched **Linux Mesa RADV** Vulkan driver (`patches/mesa.patch`).
@@ -21,7 +23,7 @@ https://dai.ly/k3zCy3ZLP40qDINcoCS
 
 ---
 
-## Test Machine & Observed Performance
+## Test Machine & Observed Performance (reference setup of the upstream README)
 
 ### Test Hardware (Reference Setup)
 | Component | Specification |
@@ -60,8 +62,8 @@ https://dai.ly/k3zCy3ZLP40qDINcoCS
 
 ### 2. Clone & Build (`release` binary + isolated Mesa RADV + vkd3d-proton + Proton prefix)
 ```sh
-git clone <your-repo-url> coastingVI-xmem
-cd coastingVI-xmem
+git clone <your-repo-url> VIctory
+cd VIctory
 ./setup.sh
 ```
 What `setup.sh` builds locally (never touches system Mesa, system Wine, or Steam):
@@ -126,7 +128,7 @@ After your first gameplay session, warm the recorded host pipelines once to cut 
 ## Controls & Runtime Overrides
 
 ### Shortcuts
-- **`F3`**: Show / hide the built-in `coastingVI | xmem` HUD
+- **`F3`**: Show / hide the built-in `VIctory` HUD
 - **`Shift+F3`**: Toggle full / compact HUD bar
 - **`Esc`**: Pause menu
 - **`F2` / `F6` / `` ` ``**: Unlock mouse cursor
@@ -161,7 +163,7 @@ After your first gameplay session, warm the recorded host pipelines once to cut 
 - **VRAM Budget & Streaming Fixes**: Caps ReBAR unified-memory reservation (`VICTORY_UNIFIED_VRAM_MB=1024`), always reclaims empty 64 MiB texture/staging pool heaps asynchronously via `host::retire()`, drives eviction from real DXGI VRAM (`80/86/92%` → `76/78/80%` below the `86%` admission line), releases unused RT reserve after 20 s, and logs live `pool / staging / vram / shared MB`.
 - **RADV GPUVM Fault Fix (`0x887A0005`) & Boot Fixes**: Async `host::retire()` on pool and tile heaps (`REST=5000 ms`, `bury_lag=128`), black boot window (`GCLP_HBRBACKGROUND` + `WM_ERASEBKGND`), 8 MiB pipeline compiler stacks, and `warm-bad.txt` hung-shader skipping.
 - **Lighting, Reflections & Opt-In Shader Guards (RT OFF)**: `Role::Reflected`, `Role::ReflectedAlpha`, `VICTORY_AMBIENT_REFLECT_IN`, `VICTORY_AMBIENT_BLUE_FILTER=1`, `VICTORY_AMBIENT_MOST=2.2`, plus opt-in `VICTORY_NAN_GUARD=1` (Neptune `25fbf69`) & `VICTORY_EARLY_DEPTH=1` (myokex `c3723f3`).
-- **Desktop UX & Scheduling**: Below-normal priority for thin command-list (`10` threads) and DirectStorage (`8` threads) workers, compact top-right TrueType `coastingVI | xmem` HUD, Vertex Native KB+M, static title `coastingVI | ForAllTheDogs`, Frame Gen strictly OFF (`DISABLE_LSFGVK=1`).
+- **Desktop UX & Scheduling**: Below-normal priority for thin command-list (`10` threads) and DirectStorage (`8` threads) workers, compact top-right TrueType `VIctory` HUD, Vertex Native KB+M, the title's own window name with live `| VIctory … fps` (as upstream VIctory), Frame Gen strictly OFF (`DISABLE_LSFGVK=1`).
 
 ---
 
@@ -188,13 +190,14 @@ After your first gameplay session, warm the recorded host pipelines once to cut 
 
 ## Credits
 
-Built directly on **[VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** by **lobomfz**, and **[VIctory](https://github.com/Marvisak/VIctory)** by **Marvisak** and contributors:
+Built on **[VIctory](https://github.com/Marvisak/VIctory)** by **Marvisak** and contributors, through **[coasting](https://codeberg.org/erry/coasting)** by **erry** and **[VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** by **lobomfz**:
 - [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) (unified-memory RADV architecture)
 - [Marvisak/VIctory](https://github.com/Marvisak/VIctory) (core translator & HLE runtime)
 - [proneonn/Vertex](https://github.com/proneonn/Vertex) (Native KB+M, pool reclamation & VRAM tuning ideas)
 - [hotdaduska/hotscarlett](https://git.ctag-cf.com/hotdaduska/hotscarlett) (`VICTORY_NAN_GUARD`, `VICTORY_EARLY_DEPTH`, DirectStorage worker tuning)
 - [LibsMQG/hle-d3d12-amd](https://github.com/LibsMQG/hle-d3d12-amd) by **libs** (placed-view shapes keyed without a texture description's filler and the view words the host never reads: the placed-view shape leak), and the fixes it carries: **EatCodeSleep2** (stale descriptors on null CBV writes), **AscilCH** (`v_div_fixup_f32` infinities, fence COM references held in queue waits/signals), **David** (PSV0 semantic names, repeats included), **HailLucifer666** (exact placement page give-back), **avt0m4t** (gamepad state for non-gamepad readings); ported to coasting by **PRBC**
 - [Belobug](https://github.com/Belobug/VIctory-Belobug-AMD), [myokex](https://github.com/myokex/victory-amd), [PastiiJay/klbf-lab](https://github.com/PastiiJay/klbf-lab), [avatarmanz](https://github.com/avatarmanz/VIctory-7900XTX), [fxceless](https://github.com/fxceless/victory-fork), [DexNom](https://github.com/DexNom/VIctory), [FQY55kai](https://github.com/FQY55kai/ZJOU-VICTORY), [triippywhale](https://github.com/triippywhale/VIctory-7900XTX), [trustno1-coder](https://github.com/trustno1-coder/VIctory-NVIDIA), Neptune, SmokinDoinkV1, Geckomacabre, and cxy0072019-sketch.
+- [v.victory](https://seed.radicle.garden/z3wr7L98eUk2TF6PzAKFBSrsFJPg9.git) (Radicle `rad:z3wr7L98eUk2TF6PzAKFBSrsFJPg9`): `VICTORY_LEGACY_UI`, from trustno1-coder/VIctory-NVIDIA; lobomfz/VIctory-xmem: lazy mapping, quad-wide WQM branches and export guards.
 
 ## License
 
