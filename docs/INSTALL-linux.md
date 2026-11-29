@@ -1,6 +1,6 @@
 # Install and run on Linux
 
-This page installs the coasting runtime on Linux and runs your own Xbox Series dump with it. The repository ships no game files. You bring the dump.
+This page installs the VIctory runtime on Linux and runs your own Xbox Series dump with it. The repository ships no game files. You bring the dump.
 
 The steps are the same on every distro. Only step 2 differs: use the block for your distro. Run commands from the repository root unless a step says otherwise. Run the scripts as your normal user. They call `sudo` only for two optional, non-interactive actions.
 
@@ -107,11 +107,11 @@ Optional: `cargo install cargo-xwin`. No script uses it. `build.sh` calls `clang
 ## 4. Get the repository
 
 ```sh
-git clone <repo-url> coasting
-cd coasting
+git clone <repo-url> victory
+cd victory
 ```
 
-Check out the branch that contains this file.
+Stay on the `main` branch.
 
 ## 5. Point run.conf at your dump
 
@@ -172,7 +172,7 @@ After your first play session:
 - `./run.sh play` alone starts the game with the runtime's own defaults: `--console series-x`, or the value of `CONSOLE`. It first prints `Runtime: <path> | Binary: <exe>`. The path should be a Proton directory.
 - `warm` compiles the recorded host pipelines so later launches hitch less (README).
 - Settings on the command line override run.conf: `./run.sh play VICTORY_FSR_4K=performance`.
-- The README asks for the same `VICTORY_NAN_GUARD` and `VICTORY_EARLY_DEPTH` values for `shaders`, `warm` and `play`. It recommends setting both to 1.
+- `VICTORY_NAN_GUARD` and `VICTORY_EARLY_DEPTH` change the translated shaders: use the same values for `shaders`, `warm` and `play`.
 - Saves go to `local/data`. Derived data goes to `local/cache`. The Mesa and vkd3d shader caches go to `local/mesa-cache` and `local/vkd3d-cache`.
 - Output also goes to `local/run/<mode>-<time>.log`, unless you redirect stdout to a file. `local/run/last.log` points at the newest log.
 
@@ -209,7 +209,7 @@ Notes:
 
 ## 10. GPU and system notes
 
-- The game uses the Mesa built in step 6, not your system Mesa. `env.sh` points `VK_DRIVER_FILES` at it.
+- The game uses the Mesa built in step 6, not your system Mesa. `env.sh` points `VK_DRIVER_FILES` at it. How the patched driver shares the title's memory with the card: [unified-memory.md](unified-memory.md).
 - Memory: the launcher caps the game at `MemAvailable` minus `KEEP_FREE` (8192 MiB by default). `shaders` and `warm` refuse to start unless at least 2048 MiB remains after that reserve. In practice that means about 10 GiB available. `play` starts anyway, with a 2 GiB cap.
 - PCIe: the scripts do no link-speed check. They set the runtime power control of AMD display devices to `on`, so the GPU is not runtime-suspended. That needs passwordless `sudo`. Without it, the step is skipped silently.
 - systemd: `run.sh` and `build.sh` start their work with `systemd-run --user --scope`. You need a running systemd user session. `systemctl --user status` should answer.
@@ -229,7 +229,7 @@ These messages come from the scripts.
 - `amdxc64.dll comes from proton`. See step 8.
 - `not enough free memory: <N> MiB available` (shaders, warm). See step 10.
 - `the system wine changed: run <repo>/setup.sh wine` (tools/play-wine.sh). Run `./setup.sh wine`.
-- Low FPS. Check the README list: the Runtime line names Proton, the binary is the release build, Resizable BAR is on, and the shaders were translated with the same settings you play with.
+- Low FPS. Check that the `Runtime:` line names Proton, that the binary is the release build, that Resizable BAR is on, and that the shaders were translated with the same settings you play with.
 
 Not from the scripts: if `systemd-run` or `unshare` fails, check `systemctl --user status` and `unshare -rn true`. On Ubuntu 24.04 and later, AppArmor can block unprivileged user namespaces, which makes `unshare -rn true` fail. The setting to look at is `sysctl kernel.apparmor_restrict_unprivileged_userns`.
 

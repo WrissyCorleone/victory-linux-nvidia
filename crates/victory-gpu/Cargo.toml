@@ -27,7 +27,7 @@ tempfile.workspace = true
 # Debugging switches (frame capture, the host debug layer, per-draw data).
 diagnostics = []
 # mimalloc (MIT) as the process heap on Windows, on for the whole build (`port_heap`; without this
-# feature `VICTORY_PORT_HEAP=1` picks it at run time, and the default is the Windows heap).
+# feature it is on at run time too, and `VICTORY_PORT_HEAP=0` picks the Windows heap).
 mimalloc = []
 
 [lints]

@@ -1,0 +1,134 @@
+# Unified memory
+
+How the title's memory reaches the GPU in this build, and the switches that change it. File references are to this repository; `mesa.patch:N` is a line of `patches/mesa.patch`.
+
+## The idea
+
+An Xbox Series console has one pool of memory: the CPU writes a buffer and the GPU reads the same bytes. A PC has two, system RAM and the card's VRAM, joined by PCIe. A plain port copies every buffer and texture the title changed to the card every frame and reads the card's results back.
+
+Here the title's memory is one set of physical pages with two views:
+
+- the CPU view, at the address the title asked for;
+- the GPU view, at a "mirror" address in the card's virtual address space.
+
+A D3D12 buffer is opened over the GPU view, so a draw reads the title's bytes where they are. Nothing is copied for buffers that can be read in place. Copies remain the fallback (see [What is not read in place](#what-is-not-read-in-place)).
+
+This needs a patched RADV (Mesa's AMD Vulkan driver), `patches/mesa.patch`, which `./setup.sh mesa` builds into `deps/mesa-inst`. It does not work on NVIDIA or with an unpatched driver; without the patch the runtime falls back to copies.
+
+```mermaid
+flowchart LR
+  T[Title: XMemVirtualAlloc,<br/>XMemAllocatePhysicalPages,<br/>XMemMapPhysicalPages] --> X[victory-hle xmem:<br/>back / map / show_unified]
+  X --> P[um::pool: VkDeviceMemory<br/>RAM, or ReBAR VRAM]
+  P --> M[RADV alias map<br/>mesa.patch]
+  M -->|dma-buf mmap at the title's address| C[CPU view]
+  M -->|virtual BO, VA replace per chunk| G[GPU mirror view]
+  G --> H[D3D12 heap and buffer over each chunk<br/>um::mirror_piece]
+  H --> S[Shadow::placed: draws read in place]
+  S -.not in place.-> K[host copy, refreshed from write watches]
+  S -.shader writes.-> W[written ranges copied back to the title]
+```
+
+## The title's memory
+
+- **Address space.** Title memory lives in `um::SPACE`, 4 MiB to 128 GiB (`crates/victory-gpu/src/um.rs:19-20`). Title allocations start at 4 GiB; below 4 GiB is kept for the title's 32-bit requests (`crates/victory-hle/src/modules/xmem.rs`, `address_range`).
+- **Pages.** The title's page is 64 KiB. Its page numbers count 4 KiB frames and must fit the title's 21 bits after a shift by 4. Freed numbers are given out again before they pass that limit (`xmem.rs`, `Pages::take`).
+- **Backing.** Committed title memory of 64 KiB or more, and every physical page, is backed by a `VkDeviceMemory` pool (`um::pool`, `um.rs:725`). Each pool is allocated through `vulkan-1.dll` with an exportable handle.
+- **RAM or VRAM.** A pool goes to VRAM only when all of these hold (`Um::memory`, `um.rs:630-643`):
+  - the allocation is write-combined (the title's protection bit `0x400`);
+  - `VICTORY_UNIFIED_VRAM=1`;
+  - the card has a `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory type of at least 4 GiB (Resizable BAR on);
+  - the VRAM pools stay under `VICTORY_UNIFIED_VRAM_MB`.
+
+  Otherwise the pool is cached system RAM. Physical pages are always RAM (`xmem.rs`, `pool(size, false)`).
+
+## How the driver shows one page twice
+
+The runtime passes a chained struct, `MEMORY_ALIAS_INFO_RADV`, to `vkMapMemory2` and `vkUnmapMemory2` (`um.rs:682-720`). The patch defines it in `radv_um.h`, with three flags (`mesa.patch:180-200`):
+
+| Flag | Meaning |
+|---|---|
+| `ALIAS_SPACE` | declares the title's address range to the driver |
+| `HIDDEN` | maps a page for the CPU but keeps it out of the card's view |
+| `REVEAL` | shows a hidden page to the card |
+
+For a real alias the driver exports the pool's buffer object as a dma-buf and `mmap`s it with `MAP_SHARED | MAP_FIXED` at the title's address (`mesa.patch:1009`). The CPU then sees the pool's physical pages where the title expects them.
+
+On the GPU side the title's space is cut into chunks of 3.75 GiB, one every 2 GiB (`um.rs:41-42`, `mesa.patch:220-234`). Each chunk is a virtual buffer object whose ranges are pointed at the pools' pages with `AMDGPU_VA_OP_REPLACE`. Holes read zeros from a 32 MiB read-only buffer. One arena reserves the GPU addresses of all chunks.
+
+Mapping changes are recorded and applied to the GPU view at the next submission. No bytes are copied for them. [inference] Coherence between the CPU's stores and the GPU's reads follows from both views being the same physical pages; there is no separate synchronisation step for the bytes themselves.
+
+**Lazy L2 writeback.** `RADV_LAZY_L2_WRITEBACK` (on unless `0`; `mesa.patch:14`) defers the card's L2 writeback after buffer barriers until a later access needs it.
+
+## D3D12 on top
+
+`um::mirror_piece` (`um.rs:1134-1185`) opens a D3D12 heap over each chunk's mirror and places one buffer over the whole of it. A title buffer then becomes a range of that buffer: `um::place_for` returns the buffer and the offset, and `Shadow::placed` binds it in place (`crates/victory-gpu/src/shadow.rs:5905-5923`). The rules of opening heaps over existing memory, as measured, are in the header of `crates/victory-gpu/src/inplace.rs`.
+
+`patches/vkd3d.patch` lifts vkd3d-proton's Resizable-BAR gate on the size of the shader-visible descriptor heap.
+
+## Lazy mapping
+
+The title maps its physical pages one 64 KiB view at a time, about 100,000 of them, and touches few on the CPU. Making each one real costs a placeholder cut, a view mapped, and the process-wide address-space lock.
+
+With lazy mapping (`VICTORY_LAZY`, on by default; `crates/victory-gpu/src/um/lazy.rs`) a mapping is a line in a table of the title's 64 KiB pages:
+
+- **Bound:** the page belongs to a pool at this address. The card sees it at once.
+- **Real:** the CPU mapping exists too. It is made on the title's first touch, from the fault handler.
+- **Hole:** inside a reservation, with nothing bound.
+- **Eager:** memory the title committed itself; laziness does not apply.
+
+Copies made by the runtime go through each pool's window, so they never fault a pending page in. Pages the kernel is about to read or write are made real first. A pool's window is read through once at low priority when the pool is made, so the first touches do not each fault.
+
+Lazy mapping needs the driver's `HIDDEN` and `REVEAL`. The runtime probes for them at start and maps whole pages as before when they are missing.
+
+**`VICTORY_LAZY_CARD=1` is broken.** It also hides bound pages from the card until a binding asks for them. But the card reads pages nothing asks for: whole-chunk views of descriptor records, ray-tracing structure views, addresses computed in shaders. The driver keeps a hidden page's old mapping for the card. In a test, the ground and buildings went missing or black; the frame time dropped only because that work read nothing. Off by default; the processor side alone stays lazy (commit `f159ef5ff`).
+
+## What is not read in place
+
+| Case | What happens | Default |
+|---|---|---|
+| Title buffer the card can read through its mirror | bound in place, no copy | on |
+| Buffer that cannot be placed | host copy, refreshed from the 64 KiB pages written since the last copy (write watches) | fallback |
+| Ranges the card writes | copied back to the title's memory after the submission | always |
+| `VICTORY_UM_BIG_ON_CARD=1` | big buffers get a card copy instead | off |
+| `VICTORY_GEOMETRY_COPIES=1` | vertex and index buffers through host copies | off |
+| `VICTORY_CARD_SEND_HASHED=1` | card copies send only pieces whose bytes changed | off |
+| `VICTORY_RECORDS_UNSHOWN_TABLES` | descriptor tables the card is not shown are copied aside | on |
+| `VICTORY_CARD_ARENAS=1` | 64 KiB card-side page copies for memory read by address (ray tracing) | off; `run.sh` sets 1 |
+| Textures | copied, tiled and converted where the host's layout differs; per texture | per texture |
+
+Descriptor tables that the CPU writes into write-combined VRAM are fenced (`_mm_sfence`) before the card gets work (`crates/victory-gpu/src/records.rs`).
+
+## The process heap
+
+The runtime's own heap is mimalloc, placed above `um::SPACE` (`crates/victory-gpu/src/port_heap.rs`). Left alone, mimalloc takes memory wherever the OS gives it, which can be inside the title's address range; the title then crashed at load. Arenas of 8 GiB are reserved between 128 GiB and 1 TiB. Blocks over 1 GiB, or aligned over 64 KiB, get their own reservation in the same range. `VICTORY_PORT_HEAP=0` returns to the Windows heap.
+
+## Switches
+
+Defaults are the code's; `run.sh play` sets some of them, shown in the last column.
+
+| Variable | Default | Effect | `run.sh play` |
+|---|---|---|---|
+| `VICTORY_UNIFIED` | on | `0`: no unified memory, copies for everything | |
+| `VICTORY_UNIFIED_VRAM` | off | `1`: write-combined title memory may go to ReBAR VRAM | `1` |
+| `VICTORY_UNIFIED_VRAM_MB` | unlimited | cap on VRAM pools, MiB | `1024` (`play.sh`: `10240`) |
+| `VICTORY_LAZY` | on | `0`: map every page whole at the title's call | |
+| `VICTORY_LAZY_CARD` | off | `1`: also hide pages from the card (broken) | |
+| `VICTORY_MIRROR_ARENA` | off | make the lower mirror chunks first when one is needed | `1` |
+| `VICTORY_ALIAS_RUNS` | off | map runs of pages in one driver call | `1` |
+| `VICTORY_CARD_BUFFERS` | on | card copies of title buffers that are not read in place | |
+| `VICTORY_UM_BIG_ON_CARD` | off | big buffers through card copies | |
+| `VICTORY_GEOMETRY_COPIES` | off | vertex and index buffers through copies | |
+| `VICTORY_CARD_SEND_HASHED` | off | send only changed pieces to card copies | |
+| `VICTORY_RECORDS_UNSHOWN_TABLES` | on | copy aside descriptor tables the card is not shown | |
+| `VICTORY_CARD_ARENAS` | off | card-side page copies for memory read by address | `1` |
+| `VICTORY_CARD_RAM_READS` | off | diagnostics: count bytes bound per frame by where the card reads them | |
+| `VICTORY_PORT_HEAP` | on | `0`: Windows heap instead of mimalloc | |
+| `RADV_LAZY_L2_WRITEBACK` | on | `0`: write back L2 at every barrier | `1` |
+
+## Limits
+
+- **AMD only.** Everything above depends on `patches/mesa.patch`.
+- **Resizable BAR** is needed for VRAM pools. Without it the runtime warns once and keeps title memory in RAM, where the card reads it over PCIe.
+- **PCIe.** Pools in RAM are read by the card over PCIe on every access. The more of the title's write-combined memory fits in VRAM, the less that costs; physical pages are always in RAM.
+- **Missing pages.** A shader that reads a page with nothing bound reads zeros, and its stores there are lost.
+- **4 KiB driver pages.** The alias interface installs 4 KiB pages, so the card's view of a partly mapped 64 KiB console page is per 4 KiB.
