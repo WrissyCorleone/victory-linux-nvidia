@@ -129,6 +129,8 @@ mod records;
 #[cfg(feature = "diagnostics")]
 mod probe;
 mod clock;
+#[cfg(windows)]
+mod wine;
 
 #[cfg(windows)]
 pub use host::on_failure;
