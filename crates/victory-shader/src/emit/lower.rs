@@ -13661,13 +13661,22 @@ impl<'a> Lower<'a> {
         if let Some(g) = guard
             && !mesh
         {
-            if !(e.done && self.s.pixel) {
+            // An export that is not the last may be guarded when a later `done` export of the
+            // block has the same guard: that one discards the lanes the guard leaves out.
+            let guards = &self.x.st.guards[b];
+            let killed_later = self.s.pixel
+                && (i + 1..guards.len()).any(|j| {
+                    guards[j] == guards[i] && self.exports.get(&(b, j)).is_some_and(|e| e.done)
+                });
+            if !(e.done && self.s.pixel) && !killed_later {
                 return Err("a conditional export");
             }
-            let t = self.s.m.bool(true);
-            let kill = self.s.m.bin(c, Bin::Xor, g, t);
-            self.s
-                .op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+            if e.done {
+                let t = self.s.m.bool(true);
+                let kill = self.s.m.bin(c, Bin::Xor, g, t);
+                self.s
+                    .op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+            }
         }
         if mesh && e.target == Target::Primitive {
             return self.emit_indices(e, guard);

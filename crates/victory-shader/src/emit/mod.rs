@@ -165,10 +165,11 @@ pub fn helper_own() -> bool {
 
 /// Whether a pixel shader's helper lanes take their quad's way at a branch on a mask
 /// (`structure.rs` `helped_blocks`, `lower.rs` `quad_wide`): `VICTORY_QUAD_BRANCHES=1`, off by
-/// default, which keeps every lane on its own bit, as before. BROKEN for Grand Theft Auto VI:
-/// with it on, a pixel shader's export becomes conditional (`export`: "a conditional export"),
-/// its translation is refused and pipeline preparation stops (warm lz-quad, 2026-11-29). Part
-/// of the translation: the shader cache keys on it (`victory-gpu`'s does).
+/// default, which keeps every lane on its own bit, as before. With it on, the exports of such
+/// a branch run under a lane guard: those before the last are accepted when the last (`done`)
+/// export has the same guard and discards (`lower.rs` `export`); without that, 3,913 pixel
+/// shaders of Grand Theft Auto VI's pack were refused ("a conditional export"). Part of the
+/// translation: the shader cache keys on it (`victory-gpu`'s does).
 pub fn quad_branches() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_BRANCHES").is_some_and(|v| v == "1"))
@@ -1249,6 +1250,61 @@ mod tests {
         let sfi0 = host.part(FourCC::SFI0).unwrap().data;
         let features = u64::from_le_bytes(sfi0.try_into().unwrap());
         assert_ne!(features & 0x200, 0, "SFI0 {features:#x}: no StencilRef");
+    }
+
+    /// A pixel program whose exports all run under one lane condition (a quad-wide branch
+    /// leaves them there): the exports before the last are not "conditional", for the last one
+    /// (`done`) discards the lanes the condition leaves out.
+    #[test]
+    fn exports_under_the_guard_of_a_later_done_export_are_not_conditional() {
+        let words = [
+            0x7E02_02F2u32, // v_mov_b32 v1, 1.0
+            0x7D84_0080,    // v_cmp_eq_u32 vcc_lo, 0, v0
+            0xBE80_3C6A,    // s_and_saveexec_b32 s0, vcc_lo
+            0xF800_100F,
+            0x0101_0101, // exp mrt0, v1, v1, v1, v1 vm
+            0xF800_101F,
+            0x0101_0101, // exp mrt1, v1, v1, v1, v1 vm
+            0xF800_182F,
+            0x0101_0101, // exp mrt2, v1, v1, v1, v1 done vm
+            0xBF81_0000,
+        ];
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 2,
+            layout: vec![],
+            used: vec![],
+            io: StageIo::Ps {
+                inputs: vec![],
+                input_addr: 0,
+                db_shader_control: 0,
+                patches: vec![],
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let targets: Vec<_> = (0..3)
+            .map(|row| SigElement {
+                name: "SV_Target".into(),
+                index: row,
+                kind: 16,
+                comp: 9,
+                interp: 0,
+                row: Some(row),
+                col: 0,
+                cols: 4,
+                usage: 0xF,
+                half: false,
+            })
+            .collect();
+        let osg1 = container::signature(&targets, false);
+        let bytes = crate::dxbc::build(&[(FourCC::OSG1, &osg1)]);
+        let c = Container::parse(&bytes).unwrap();
+        let p = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        emit(&c, &native, &p, &st, &io, &res).unwrap();
     }
 
     /// A level query (`image_get_lod`) of a 2D array passes no array slice:
