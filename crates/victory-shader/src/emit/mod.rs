@@ -164,15 +164,18 @@ pub fn helper_own() -> bool {
 }
 
 /// Whether a pixel shader's helper lanes take their quad's way at a branch on a mask
-/// (`structure.rs` `helped_blocks`, `lower.rs` `quad_wide`): `VICTORY_QUAD_BRANCHES=1`, off by
-/// default, which keeps every lane on its own bit, as before. With it on, the exports of such
+/// (`structure.rs` `helped_blocks`, `lower.rs` `quad_wide`), as on the console: on unless
+/// `VICTORY_QUAD_BRANCHES=0`, which keeps every lane on its own bit, as before (helper lanes
+/// could then leave their quad, and the derivatives and texture levels of the samples inside
+/// such a branch were undefined: alpha-cut and dithered edges). With it on, the exports of such
 /// a branch run under a lane guard: those before the last are accepted when the last (`done`)
-/// export has the same guard and discards (`lower.rs` `export`); without that, 3,913 pixel
-/// shaders of Grand Theft Auto VI's pack were refused ("a conditional export"). Part of the
-/// translation: the shader cache keys on it (`victory-gpu`'s does).
+/// export has the same guard and discards (`lower.rs` `export`). Grand Theft Auto VI's pack
+/// translates whole either way, hash for hash as xmem's translator with it on; a visual check
+/// found no regression. Part of the translation: the shader cache keys on it (`victory-gpu`'s
+/// does).
 pub fn quad_branches() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_BRANCHES").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUAD_BRANCHES").is_none_or(|v| v != "0"))
 }
 
 /// Which of a translated program's group barriers wait for the whole
