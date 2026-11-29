@@ -4116,12 +4116,6 @@ fn view_extent() -> bool {
 /// buffer object. The slot then showed a copy nothing brought up to date,
 /// and what shaders wrote through it was looked for in the other copy.
 pub(crate) fn buffer_copy(view: &View) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> {
-    buffer_copy_for(view, false)
-}
-
-/// [`buffer_copy`] of a view that writes (`writes`: an unordered access view),
-/// whose copy is made in place where [`crate::shadow::um_card_read_only`] says so.
-pub(crate) fn buffer_copy_for(view: &View, writes: bool) -> Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> {
     let (address, len) = buffer_range(view)?;
     if len == 0 {
         return None;
@@ -4131,11 +4125,11 @@ pub(crate) fn buffer_copy_for(view: &View, writes: bool) -> Option<(std::sync::A
         // (The console is lax: a view may begin past its buffer's end.)
         && address >= base
         && address - base < width.max(1)
-        && let Some(shadow) = crate::shadow::find_for(base, width, writes)
+        && let Some(shadow) = crate::shadow::find(base, width)
     {
         return Some((view_home(shadow, address, len, view_elements(view)?), address, len));
     }
-    let shadow = crate::shadow::find_for(address, len, writes)?;
+    let shadow = crate::shadow::find(address, len)?;
     Some((view_home(shadow, address, len, view_elements(view)?), address, len))
 }
 

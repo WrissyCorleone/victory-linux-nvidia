@@ -9975,14 +9975,12 @@ impl Meter {
                     use crate::shadow::split as sp;
                     let per = |i: usize| split[i] as f64 / frames;
                     let mb = |i: usize| split[i] as f64 / frames / 1e6;
-                    let made = sp::made_so_far();
                     tracing::info!(
                         "copies in the card's memory, per frame: {:.2} MB sent up for copies no shader was declared to write, {:.2} MB for copies that were; \
                          {:.2} MB fetched back for copies no shader wrote, {:.2} MB for copies that were written; \
                          VICTORY_CARD_SEND_HASHED {}: {:.2} MB marked to go up, {:.2} MB kept, {:.0} us hashing, {:.0} pieces new or cleared, \
-                         {:.0} changed, {:.0} the same; hashes cleared a frame by writing {:.0}, under writes {:.0}, resend {:.0}, placed {:.0}, \
-                         merge {:.0}, relay {:.0}, land {:.0} pieces; buffers made so far: {} in place for shader writes ({:.1} MB), {} card copies \
-                         of buffers no shader was declared to write ({:.1} MB) (VICTORY_UM_CARD_READ_ONLY {})",
+                         {:.0} changed, {:.0} the same, {:.0} covered whole by writes (kept); hashes cleared a frame by writing {:.0}, \
+                         under writes {:.0}, resend {:.0}, placed {:.0}, merge {:.0}, relay {:.0}, land {:.0} pieces",
                         mb(sp::SENT),
                         mb(sp::SENT + 1),
                         mb(sp::FETCHED),
@@ -9994,6 +9992,7 @@ impl Meter {
                         per(sp::PIECES),
                         per(sp::PIECES + 1),
                         per(sp::PIECES + 2),
+                        per(sp::COVERED),
                         per(sp::RESET),
                         per(sp::RESET + 1),
                         per(sp::RESET + 2),
@@ -10001,11 +10000,6 @@ impl Meter {
                         per(sp::RESET + 4),
                         per(sp::RESET + 5),
                         per(sp::RESET + 6),
-                        made[0],
-                        made[1] as f64 / 1e6,
-                        made[2],
-                        made[3] as f64 / 1e6,
-                        if crate::shadow::um_card_read_only() { "on" } else { "off" },
                     );
                 }
                 tracing::info!(
