@@ -239,7 +239,7 @@ fn wanted(page: usize) -> bool {
 /// the card reads pages nothing asks for (records' whole-chunk views,
 /// structure views, addresses shaders compute), and the driver keeps the old
 /// mapping of a hidden page for the card (`keep`): with it on, the ground and
-/// buildings of Grand Theft Auto VI's world are gone or black (run cr-lazy,
+/// buildings of a newer retail game's world are gone or black (run cr-lazy,
 /// 2026-11-29), at a frame time that is no gain. Off: every mapping is shown
 /// to the card at once and only the processor's side is lazy.
 fn card_lazy() -> bool {

@@ -169,7 +169,7 @@ pub fn helper_own() -> bool {
 /// could then leave their quad, and the derivatives and texture levels of the samples inside
 /// such a branch were undefined: alpha-cut and dithered edges). With it on, the exports of such
 /// a branch run under a lane guard: those before the last are accepted when the last (`done`)
-/// export has the same guard and discards (`lower.rs` `export`). Grand Theft Auto VI's pack
+/// export has the same guard and discards (`lower.rs` `export`). A newer retail game's pack
 /// translates whole either way, hash for hash as xmem's translator with it on; a visual check
 /// found no regression. Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
