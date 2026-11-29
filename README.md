@@ -95,8 +95,9 @@ Saves, caches, and logs all stay under `local/`.
 **Always pre-translate shaders first** (avoids heavy live shader compilation stutter):
 ```sh
 ./run.sh shaders
-./run.sh play
+./play.sh
 ```
+`./play.sh` is `./run.sh play` with the settings measured best (Series S, PC FidelityFX upscaler, 30 fps cap, borderless window and the rest); `./play.sh --help` explains each and the 1440p choices, and `VAR=value` arguments override them. Plain `./run.sh play` starts with the runtime's own defaults.
 After your first gameplay session, warm the recorded host pipelines once to cut compile hitching on future launches:
 ```sh
 ./run.sh warm

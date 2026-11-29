@@ -9,7 +9,7 @@ The short version, after steps 1 to 5:
 ```sh
 ./setup.sh
 ./run.sh shaders
-./run.sh play
+./play.sh
 ```
 
 ## 1. Requirements
@@ -158,7 +158,7 @@ BUILD_TIMEOUT=5400 ./setup.sh victory
 
 ```sh
 ./run.sh shaders
-./run.sh play
+./play.sh
 ```
 
 After your first play session:
@@ -168,7 +168,8 @@ After your first play session:
 ```
 
 - `shaders` translates the shaders in `shaders.rpf`. The README says to do this before the first play, to avoid stutter from shader compiles during play. The scripts don't say how long it takes. This is the long first run.
-- `play` starts the game with `--console series-x`, or the value of `CONSOLE`. It first prints `Runtime: <path> | Binary: <exe>`. The path should be a Proton directory.
+- `./play.sh` runs `./run.sh play` with the recommended settings: Series S, the PC's FidelityFX upscaler (after `./setup.sh fsr4`, step 8), a 30 fps cap and a borderless window among them. `./play.sh --help` lists each with its reason, and the choices for a 1440p screen; `VAR=value` arguments override them (`./play.sh VICTORY_FRAME_INTERVAL_MS=0`).
+- `./run.sh play` alone starts the game with the runtime's own defaults: `--console series-x`, or the value of `CONSOLE`. It first prints `Runtime: <path> | Binary: <exe>`. The path should be a Proton directory.
 - `warm` compiles the recorded host pipelines so later launches hitch less (README).
 - Settings on the command line override run.conf: `./run.sh play VICTORY_FSR_4K=performance`.
 - The README asks for the same `VICTORY_NAN_GUARD` and `VICTORY_EARLY_DEPTH` values for `shaders`, `warm` and `play`. It recommends setting both to 1.
