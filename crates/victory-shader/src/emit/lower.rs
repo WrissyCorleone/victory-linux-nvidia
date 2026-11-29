@@ -4867,11 +4867,15 @@ impl<'a> Lower<'a> {
     /// This thread's console lane (0..63): its relabelled thread index (`thread_id`), whose host
     /// wave holds a 32-aligned run of console lanes. Without `exchange` or `halves`: the host lane.
     fn console_lane(&mut self) -> V {
-        if self.exchange.is_none() && self.halves.is_none() {
-            return self.lane_index();
-        }
         if let Some(v) = self.clane {
             return v;
+        }
+        if self.exchange.is_none() && self.halves.is_none() {
+            // In the entry block, so that whatever block asks first, any
+            // later block may use it.
+            let cl = self.entry_lane_index();
+            self.clane = Some(cl);
+            return cl;
         }
         let (e, i32t) = (self.s.entry, self.s.t.i32);
         let f = self.console_thread();
@@ -5373,7 +5377,9 @@ impl<'a> Lower<'a> {
         let wave = self.s.wave_size.expect("set with console lanes");
         let mask = self.s.m.i32(!(wave - 1));
         let base = self.s.m.bin(e, Bin::And, first, mask);
-        let lane = self.lane_index();
+        // (In the entry block, as the sum is: from the current block it was
+        // a forward reference outside a phi.)
+        let lane = self.entry_lane_index();
         let f = self.s.m.bin(e, Bin::Add, base, lane);
         self.s.flags |= flags::WAVE_OPS;
         let (xk, yk, xy) = (self.s.m.i32(x), self.s.m.i32(y), self.s.m.i32(x * y));
@@ -5485,6 +5491,15 @@ impl<'a> Lower<'a> {
     /// The console wave size.
     fn wave(&self) -> u32 {
         if self.x.native.wave64 { 64 } else { 32 }
+    }
+
+    /// [`Self::lane_index`], made in the entry block.
+    fn entry_lane_index(&mut self) -> V {
+        if self.s.mesh.is_some() {
+            return self.lane_index();
+        }
+        self.s.flags |= flags::WAVE_OPS;
+        self.s.op(self.s.entry, "waveGetLaneIndex", Attr::ReadOnly, self.s.t.i32, 111, &[])
     }
 
     fn lane_index(&mut self) -> V {
