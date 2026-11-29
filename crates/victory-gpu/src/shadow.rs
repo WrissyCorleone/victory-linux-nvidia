@@ -300,6 +300,14 @@ fn card_room_kept_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ROOM_FOR_BUFFERS").is_none_or(|v| v != "0"))
 }
 
+/// `VICTORY_UM_BIG_ON_CARD=1`: with unified memory, the title buffers big
+/// enough for [`cards`] still get a copy in the card's memory (off: the
+/// title's own memory, read by the card where it is).
+fn um_big_on_card() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UM_BIG_ON_CARD").is_some_and(|v| v == "1"))
+}
+
 /// Title buffers big enough for a copy in the card's memory that were
 /// turned down for want of room, since the start, and their bytes: their
 /// copies stay in the PC's memory for as long as the title keeps the
@@ -5292,7 +5300,11 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         let big = cards() && (size >= card_limits().0 || card_all());
         // Renderer port 1 (`crate::port`, `VICTORY_PORT_CONSTANTS=1`): the
         // title's 32-bit graphics heap in place, big or not.
-        if let Some(placed) = crate::um::place_for(key.0, len, false) {
+        // `VICTORY_UM_BIG_ON_CARD=1`: the big ones get their copy in the
+        // card's memory below instead of the title's own memory in the PC's.
+        if !(big && um_big_on_card())
+            && let Some(placed) = crate::um::place_for(key.0, len, false)
+        {
             let mut direct = Shadow::placed(placed, key.0, len, false);
             if (account_uma() || crate::texture::action_memory::room_on()) && cards() && (card_limits().0..1 << 30).contains(&size) {
                 direct.saved_card = size;

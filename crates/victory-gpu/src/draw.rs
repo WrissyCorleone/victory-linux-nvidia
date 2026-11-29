@@ -206,6 +206,32 @@ fn unshown_tables() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RECORDS_UNSHOWN_TABLES").is_none_or(|v| v != "0"))
 }
 
+/// `VICTORY_GEOMETRY_COPIES=1`: vertex and index buffers are bound through
+/// the host's copies (on the card, see `VICTORY_CARD_BUFFERS_MIN_KB`) rather
+/// than in place in title memory, which the card would read over the bus
+/// wherever it is in the PC's memory.
+fn geometry_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GEOMETRY_COPIES").is_some_and(|v| v == "1"))
+}
+
+/// Diagnostics: bytes of vertex and index buffer views bound in place in
+/// title memory, by where that memory is (card or PC), logged every 64 frames.
+#[cfg(feature = "diagnostics")]
+fn note_in_place(at: u64, len: u32) {
+    static BYTES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static LOGGED: AtomicU64 = AtomicU64::new(0);
+    let card = crate::um::dedicated_vram(at as usize, len as usize);
+    BYTES[usize::from(card)].fetch_add(u64::from(len), Ordering::Relaxed);
+    let frame = crate::frame::current();
+    let last = LOGGED.load(Ordering::Relaxed);
+    if frame >= last + 64 && LOGGED.compare_exchange(last, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        let mb = |i: usize| BYTES[i].swap(0, Ordering::Relaxed) as f64 / (frame - last) as f64 / 1048576.0;
+        let (pc, card) = (mb(0), mb(1));
+        tracing::info!(target: "victory_gpu::host", "vertex and index views bound in place per frame: {card:.1} MB in the card's memory, {pc:.1} MB in the PC's, frames {last}-{frame}");
+    }
+}
+
 /// Whether a texture found changed with nothing to tell of it is looked at
 /// again in the next frame (`VICTORY_RECHECK_SOON=0`: after four, as
 /// before).
@@ -1763,10 +1789,13 @@ impl State {
                     continue;
                 }
                 if records
+                    && !geometry_copies()
                     && !crate::um::cpu_ask(v.address, u64::from(v.size), "vertex buffer")
                     && let Some(gpu) = crate::um::gpu_at(v.address, u64::from(v.size))
                 {
                     *view = D3D12_VERTEX_BUFFER_VIEW { BufferLocation: gpu, SizeInBytes: v.size, StrideInBytes: v.stride };
+                    #[cfg(feature = "diagnostics")]
+                    note_in_place(v.address, v.size);
                     continue;
                 }
                 direct = false;
@@ -1790,7 +1819,11 @@ impl State {
         }
         if indexed && !(records && self.index_set == Some(self.index_stamp)) {
             let v = self.index;
-            let direct = if records && !crate::um::cpu_ask(v.address, u64::from(v.size), "index buffer") { crate::um::gpu_at(v.address, u64::from(v.size)) } else { None };
+            let direct = if records && !geometry_copies() && !crate::um::cpu_ask(v.address, u64::from(v.size), "index buffer") { crate::um::gpu_at(v.address, u64::from(v.size)) } else { None };
+            #[cfg(feature = "diagnostics")]
+            if direct.is_some() {
+                note_in_place(v.address, v.size);
+            }
             let view = match direct {
                 Some(gpu) => D3D12_INDEX_BUFFER_VIEW { BufferLocation: gpu, SizeInBytes: v.size, Format: DXGI_FORMAT(v.format as i32) },
                 None => {
