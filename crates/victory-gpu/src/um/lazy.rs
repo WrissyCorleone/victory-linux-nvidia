@@ -11,9 +11,10 @@
 //! where in it, and how far it has come:
 //!
 //! - `BOUND`: the page is the pool's at this address, as far as the title
-//!   knows. The driver has it in its table, hidden from the card (`HIDDEN`)
-//!   until something the card runs reads it by address ([`want`] shows it
-//!   then, with `REVEAL`: `SEEN`).
+//!   knows. The driver shows it to the card at once (`SEEN`). Only with the
+//!   broken `VICTORY_LAZY_CARD=1` is it hidden from the card (`HIDDEN`) until
+//!   something the card runs reads it by address ([`want`] shows it then, with
+//!   `REVEAL`).
 //! - `REAL`: the processor's mapping is there too, made when the title first
 //!   touched the page ([`materialize`], taken from the fault handler of
 //!   `crate::watch`). A bound page that is not real is pending.
@@ -44,7 +45,8 @@
 //! every hook returns at once.
 //!
 //! From lobomfz/VIctory-xmem (`um/lazy.rs` of 2773fdfa6df5), with the
-//! `VICTORY_LAZY` switch, `start` and the fall-back to whole mappings added.
+//! `VICTORY_LAZY` and `VICTORY_LAZY_CARD` switches, `start` and the fall-back
+//! to whole mappings added; xmem hides pages from the card by default.
 
 use super::*;
 use std::sync::RwLock;
@@ -230,6 +232,19 @@ fn probe_card(um: &Um) -> bool {
 
 fn wanted(page: usize) -> bool {
     WANT[page / 64].load(Ordering::Acquire) & 1 << (page % 64) != 0
+}
+
+/// `VICTORY_LAZY_CARD=1` (off by default, and BROKEN): bound pages are hidden
+/// from the card until a binding asks for them ([`want`]), as in xmem. Here
+/// the card reads pages nothing asks for (records' whole-chunk views,
+/// structure views, addresses shaders compute), and the driver keeps the old
+/// mapping of a hidden page for the card (`keep`): with it on, the ground and
+/// buildings of Grand Theft Auto VI's world are gone or black (run cr-lazy,
+/// 2026-11-29), at a frame time that is no gain. Off: every mapping is shown
+/// to the card at once and only the processor's side is lazy.
+fn card_lazy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LAZY_CARD").is_some_and(|v| v == "1"))
 }
 
 fn reveal(page: usize) {
@@ -591,7 +606,7 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
         return None;
     }
     mark(at, len);
-    let kind = |k: usize| (was[k] & (BOUND | REAL) == BOUND | REAL, wanted(first + k));
+    let kind = |k: usize| (was[k] & (BOUND | REAL) == BOUND | REAL, !card_lazy() || wanted(first + k));
     let mut ok = true;
     let mut k = 0;
     while k < was.len() {
