@@ -130,6 +130,10 @@ struct Card {
     touched: std::sync::atomic::AtomicBool,
     /// The buffers' bytes (the title buffer's, rounded up to 64 KiB).
     size: u64,
+    /// With [`send_hashed`]: per 64 KiB piece, a hash of the CPU's side as the
+    /// card's side was last known to hold it, once a send of the piece took
+    /// it. `None`: not known, and the next send of the piece goes up whole.
+    hashes: Mutex<Vec<Option<(u32, u32)>>>,
 }
 
 /// Whether the host copies of big title buffers are in the card's own
@@ -663,8 +667,13 @@ pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)
             .as_ref()
             .filter(|c| c.touched.swap(false, Ordering::AcqRel))
             .map(|c| {
-                let mut dirty = c.dirty.lock().unwrap_or_else(|e| e.into_inner());
-                let ranges = joined(std::mem::take(&mut *dirty));
+                let ranges = {
+                    let mut dirty = c.dirty.lock().unwrap_or_else(|e| e.into_inner());
+                    joined(std::mem::take(&mut *dirty))
+                };
+                // (With `VICTORY_CARD_SEND_HASHED`, what the card's side holds
+                // goes up no more, and is not noted as sent either.)
+                let ranges = if send_hashed() { shadow.hashed_send(ranges) } else { ranges };
                 if relay() {
                     let mut sent = c.sent.lock().unwrap_or_else(|e| e.into_inner());
                     sent.forget(fetched);
@@ -2150,6 +2159,92 @@ pub(crate) fn send_stats() -> [u64; 4] {
     [0, 1, 2, 3].map(|i| SEND[i].swap(0, Ordering::Relaxed))
 }
 
+/// Whether a send up to a copy in the card's memory leaves out the pieces
+/// whose bytes the card's side already holds (`VICTORY_CARD_SEND_HASHED=1`;
+/// off by default).
+///
+/// Under unified memory, title memory has no write watch, and
+/// [`Shadow::update`] copies a bound range whole and marks all of it to go up,
+/// every frame: in the co-geo3 run the vertex and index views of a frame were
+/// 19.3 MB in 30,863 ranges, nearly all of it geometry the title does not
+/// change. Here the bytes of each piece that is to go up are hashed when the
+/// send is taken ([`Shadow::hashed_send`]), and compared with a hash of what
+/// the card's side held after the piece's last send. A piece that is the same
+/// goes up as nothing.
+///
+/// What it rests on: the card's side holds the CPU's side except in the ranges
+/// marked to go up. Whatever changes either side some other way forgets the
+/// pieces it touches ([`Shadow::forget_sent`]): ranges shaders may write,
+/// copies the title made on the card, resends, and bytes a fetch put back. A
+/// write by a shader nobody declared is not seen: a piece the title did not
+/// change keeps it, where the refresh used to put the title's bytes over it.
+///
+/// Needs `VICTORY_SEND_OWN` (on by default): without it the card reads the
+/// CPU's side when it runs the copies, not when they were hashed.
+pub(crate) fn send_hashed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_SEND_HASHED").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line, of [`send_hashed`]: bytes marked to go up,
+/// bytes that went up, and microseconds of hashing.
+static SENT_HASHED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// [`SENT_HASHED`], taken.
+pub(crate) fn send_hashed_stats() -> [u64; 3] {
+    [0, 1, 2].map(|i| SENT_HASHED[i].swap(0, Ordering::Relaxed))
+}
+
+/// The hash of a piece's bytes: its whole words, and its tail (under 16
+/// bytes, zero-padded to a word), as the hash reads whole words only.
+fn piece_digest(bytes: &[u8]) -> (u32, u32) {
+    let whole = bytes.len() & !15;
+    let mut tail = [0u8; 16];
+    tail[..bytes.len() - whole].copy_from_slice(&bytes[whole..]);
+    (crate::host::piece_hash(&bytes[..whole]), crate::host::piece_hash(&tail))
+}
+
+/// [`send_hashed`]'s choice. `ranges` are offsets in a copy of `len` bytes of
+/// title memory from `start` on, whose CPU side is at `cpu`; in order and
+/// joined. The result is those parts of them that lie in pieces whose bytes
+/// differ from `known` (what the card's side held), joined too. Each piece
+/// looked at is taken to hold its CPU side's bytes from here on: the parts
+/// that go up make it so.
+fn changed_pieces(known: &mut Vec<Option<(u32, u32)>>, start: usize, len: usize, cpu: *const u8, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    // The piece last looked at, and whether it goes up: a piece that holds
+    // several ranges is hashed once.
+    let mut decided: Option<(usize, bool)> = None;
+    for &(from, to) in ranges.iter().filter(|r| r.0 < r.1) {
+        for piece in pieces_of(start, from, to) {
+            if known.len() <= piece {
+                known.resize(piece + 1, None);
+            }
+            let (lo, hi) = piece_at(start, len, piece);
+            let up = match decided {
+                Some((last, up)) if last == piece => up,
+                _ => {
+                    // SAFETY: `[lo, hi)` lies in the copy, of `len` bytes at `cpu`.
+                    let bytes = unsafe { std::slice::from_raw_parts(cpu.add(lo), hi - lo) };
+                    let digest = piece_digest(bytes);
+                    let up = known[piece] != Some(digest);
+                    known[piece] = Some(digest);
+                    decided = Some((piece, up));
+                    up
+                }
+            };
+            if up {
+                let (a, b) = (from.max(lo), to.min(hi));
+                match out.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => out.push((a, b)),
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Whether what shaders wrote goes into title memory run by run
 /// ([`put_changed`]; on by default, `VICTORY_EXACT_BACK=0` writes the whole
 /// stretch from the first changed byte to the last, as before).
@@ -2769,6 +2864,31 @@ mod piece_tests {
     }
 }
 
+#[cfg(test)]
+mod sent_tests {
+    use super::{PIECE, changed_pieces};
+
+    /// A piece goes up once, and again only once its bytes change; the part
+    /// of a range in a piece that did not change does not go up. The copy
+    /// starts half a piece in and ends in a tail of 13 bytes.
+    #[test]
+    fn pieces_go_up_once_until_their_bytes_change() {
+        let (start, len) = (PIECE / 2 + 8, 2 * PIECE + 37);
+        let mut cpu: Vec<u8> = (0..len).map(|i| (i * 7 % 251) as u8).collect();
+        let mut known = Vec::new();
+        let whole = [(0, len)];
+        assert_eq!(changed_pieces(&mut known, start, len, cpu.as_ptr(), &whole), vec![(0, len)]);
+        assert_eq!(changed_pieces(&mut known, start, len, cpu.as_ptr(), &whole), vec![]);
+        // A byte in the middle piece, and the last byte, which is in the tail.
+        cpu[PIECE + 5] ^= 1;
+        cpu[len - 1] ^= 1;
+        assert_eq!(changed_pieces(&mut known, start, len, cpu.as_ptr(), &whole), vec![(PIECE / 2 - 8, len)]);
+        // A forgotten piece goes up whole again, whatever its bytes.
+        known[1] = None;
+        assert_eq!(changed_pieces(&mut known, start, len, cpu.as_ptr(), &[(PIECE, PIECE + 10)]), vec![(PIECE, PIECE + 10)]);
+    }
+}
+
 /// The pages of `[a, e)` (title addresses, `a < e`) that a copy whose
 /// first page is `base` must take from title memory before it holds the
 /// title's bytes: those it never took (`copied` 0), whether or not the
@@ -3306,6 +3426,10 @@ impl Shadow {
         if self.place.is_some() {
             return;
         }
+        // Shaders may write these bytes of the card's side: the next send of
+        // them goes up whole.
+        let (from, to) = self.inside(address, len);
+        self.forget_sent(from, to);
         let range = (address, address + len);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         // With the copy-back on its own thread: counted for this submission
@@ -3782,6 +3906,9 @@ impl Shadow {
         // compared once. Every byte of it is in a declared range, and of a
         // copy in the PC's memory in the snapshot.
         let busy = if crate::watch::light() { joined(busy) } else { busy };
+        for &(a, e) in &busy {
+            self.forget_sent(a - start, e - start);
+        }
         let base = start / PAGE;
         UNDER_NS[9].fetch_add(1, Ordering::Relaxed);
         for (a, e) in busy {
@@ -4424,6 +4551,7 @@ impl Shadow {
 
     /// Offsets `[from, to)` go up again whole, as the CPU's side has them.
     pub(crate) fn resend(&self, from: usize, to: usize) {
+        self.forget_sent(from, to);
         self.card_changed(from, to);
     }
 
@@ -4455,6 +4583,50 @@ impl Shadow {
         card.touched.store(true, Ordering::Release);
     }
 
+    /// [`send_hashed`]: of `ranges` (offsets in the copy, taken to go up, in
+    /// order and joined), the parts in pieces the card's side does not hold
+    /// yet. The caller notes only these as sent.
+    pub(crate) fn hashed_send(&self, ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+        let Some(card) = &self.card else {
+            return ranges;
+        };
+        let began = crate::clock::Instant::now();
+        let marked: u64 = ranges.iter().map(|&(a, b)| (b - a) as u64).sum();
+        let out = changed_pieces(
+            &mut card.hashes.lock().unwrap_or_else(|e| e.into_inner()),
+            self.start as usize,
+            self.len as usize,
+            self.data.cast_const(),
+            &ranges,
+        );
+        let kept: u64 = out.iter().map(|&(a, b)| (b - a) as u64).sum();
+        SENT_HASHED[0].fetch_add(marked, Ordering::Relaxed);
+        SENT_HASHED[1].fetch_add(kept, Ordering::Relaxed);
+        SENT_HASHED[2].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        out
+    }
+
+    /// [`send_hashed`]: `[from, to)` (offsets) is no longer known to be held
+    /// by the card's side as the CPU's side has it, so the next send of its
+    /// pieces goes up whole.
+    fn forget_sent(&self, from: usize, to: usize) {
+        if !send_hashed() {
+            return;
+        }
+        let Some(card) = &self.card else {
+            return;
+        };
+        if from >= to {
+            return;
+        }
+        let mut known = card.hashes.lock().unwrap_or_else(|e| e.into_inner());
+        for piece in self.pieces(from, to) {
+            if let Some(known) = known.get_mut(piece) {
+                *known = None;
+            }
+        }
+    }
+
     /// Whether shaders were ever declared to write it.
     pub(crate) fn written(&self) -> bool {
         self.written.load(Ordering::Relaxed)
@@ -4471,6 +4643,7 @@ impl Shadow {
         if from >= to || self.place.is_some() {
             return;
         }
+        self.forget_sent(from, to);
         let bytes = &bytes[self.start as usize + from - address..][..to - from];
         let _merging = self.merging.write().unwrap_or_else(|e| e.into_inner());
         if self.card.is_some() {
@@ -4666,6 +4839,7 @@ impl Shadow {
             old.copy_from_slice(gpu);
         }
         // The card's side and its "before" take the result.
+        self.forget_sent(at, at + n);
         self.card_changed(at, at + n);
         written
     }
@@ -4707,6 +4881,7 @@ impl Shadow {
         };
         let last = last_difference(gpu, held).unwrap_or(first);
         let (at, n) = (at + first, last + 1 - first);
+        self.forget_sent(at, at + n);
         let (gpu, held) = (&gpu[first..=last], &mut held[first..=last]);
         let skip: Vec<(usize, usize)> = {
             let dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
@@ -4748,6 +4923,7 @@ impl Shadow {
                 before: Mutex::default(),
                 dirty: Mutex::default(),
                 sent: Mutex::default(),
+                hashes: Mutex::default(),
                 touched: Default::default(),
                 size: len.next_multiple_of(PIECE as u64),
             });
@@ -4817,6 +4993,7 @@ impl Shadow {
             }
             let near: Vec<(usize, usize)> = skip.iter().copied().filter(|&(a, b)| a < hi && b > lo).collect();
             let parts: Vec<(usize, usize)> = outside(lo, hi, near).into_iter().map(|(a, b)| (a - lo, b - lo)).collect();
+            self.forget_sent(lo, hi);
             // SAFETY: inside the mapping (checked above), in a range
             // declared and not done with, which no refresh writes; the
             // title's bytes are kept out by the lock; the caller's.
@@ -4904,6 +5081,7 @@ mod land_tests {
             before: Mutex::default(),
             dirty: Mutex::default(),
             sent: Mutex::default(),
+            hashes: Mutex::default(),
                 touched: Default::default(),
             size: len as u64,
         });
@@ -5338,6 +5516,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                     before: Mutex::default(),
                     dirty: Mutex::default(),
                     sent: Mutex::default(),
+                    hashes: Mutex::default(),
                 touched: Default::default(),
                     size,
                 };
@@ -5575,6 +5754,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         before: Mutex::default(),
         dirty: Mutex::default(),
         sent: Mutex::default(),
+        hashes: Mutex::default(),
         touched: Default::default(),
         size: len,
     });
@@ -5667,6 +5847,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 before: Mutex::default(),
                 dirty: Mutex::default(),
                 sent: Mutex::default(),
+                hashes: Mutex::default(),
                 touched: Default::default(),
                 size: len,
             };

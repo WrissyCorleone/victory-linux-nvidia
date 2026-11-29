@@ -2312,7 +2312,6 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
 "#;
 
 /// The hash [`CARD_COMPARE`] gives of a piece with its flag.
-#[cfg(test)]
 pub(crate) fn piece_hash(bytes: &[u8]) -> u32 {
     torn::hash(bytes)
 }
@@ -9957,6 +9956,15 @@ impl Meter {
                         per_frame(4) / 1e6,
                         per_frame(5),
                         per_frame(6) / 1e3
+                    );
+                }
+                if crate::shadow::send_hashed() {
+                    let [marked_bytes, sent_bytes, hashing_us] = crate::shadow::send_hashed_stats();
+                    tracing::info!(
+                        "copies in the card's memory, sends hashed (VICTORY_CARD_SEND_HASHED=1): per frame {:.1} MB marked to go up, {:.1} MB sent, hashing {:.2} ms",
+                        marked_bytes as f64 / frames / 1e6,
+                        sent_bytes as f64 / frames / 1e6,
+                        hashing_us as f64 / 1e3 / frames
                     );
                 }
                 tracing::info!(
