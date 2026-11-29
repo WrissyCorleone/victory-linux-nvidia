@@ -2,10 +2,10 @@
 //!
 //! What: [`PortHeap`] is the global allocator of Windows builds that are not
 //! diagnostics builds (a diagnostics build puts the counter of `copystat` in
-//! front of it). While the heap is off, every block goes to the system's heap,
-//! as before this module. It is on with `VICTORY_PORT_HEAP=1` (read once from
-//! the environment; off by default), and always in a build with the `mimalloc`
-//! feature. When it is on, every block goes to mimalloc.
+//! front of it). Every block goes to mimalloc, unless `VICTORY_PORT_HEAP=0`
+//! (read once from the environment), which sends every block to the system's
+//! heap, as before this module; a build with the `mimalloc` feature always
+//! uses mimalloc.
 //!
 //! Why: mimalloc takes its memory from the OS wherever the OS puts it, and that
 //! can be inside the title's address range ([`crate::um::SPACE`]). With the
@@ -21,7 +21,8 @@
 //!
 //! Provenance: lobomfz/VIctory-xmem 9f573f8e4 (the switch and the heap) and
 //! 88c9c29e2 (the placement). xmem dropped the switch in 2773fdfa6; it stays
-//! here, off by default.
+//! here to turn the heap off. On by default since a run on the 70% save loaded
+//! and played with it (ph-on, 2026-11-29: 34.3 ms median against 34.0 without).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::c_void;
@@ -51,8 +52,8 @@ static FIRST: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct PortHeap;
 
-/// Whether mimalloc is the heap: with the `mimalloc` feature, else when
-/// `VICTORY_PORT_HEAP` is `1` (read once). Win32 reads the environment because
+/// Whether mimalloc is the heap: always with the `mimalloc` feature, else unless
+/// `VICTORY_PORT_HEAP` is `0` (read once). Win32 reads the environment because
 /// `std::env` allocates, and this runs inside the allocator.
 #[inline]
 fn enabled() -> bool {
@@ -60,7 +61,7 @@ fn enabled() -> bool {
         unsafe extern "system" { fn GetEnvironmentVariableA(name: *const u8, value: *mut u8, size: u32) -> u32; }
         let mut value = [0; 2];
         let size = unsafe { GetEnvironmentVariableA(c"VICTORY_PORT_HEAP".as_ptr().cast(), value.as_mut_ptr(), 2) };
-        size == 1 && value[0] == b'1'
+        !(size == 1 && value[0] == b'0')
     });
     cfg!(feature = "mimalloc") || *ON
 }
