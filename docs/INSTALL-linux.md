@@ -18,7 +18,7 @@ The short version, after steps 1 to 5:
 - Resizable BAR on. In the BIOS it is called "Resizable BAR" or "Above 4G Decoding". The README lists it as a prerequisite. The scripts do not check it.
 - Your dump: a folder that contains `game_scarlett_master.exe` (for play) and `shaders.rpf` (for the shader step).
 - Internet access during setup: GitHub (including raw.githubusercontent.com), gitlab.freedesktop.org, PyPI, crates.io, and the Windows SDK that xwin downloads. gitlab.winehq.org is needed only without Proton.
-- Several GB of disk. On the maintainer's machine `deps/` was 1.6 GB without the Windows SDK. `target/` comes on top of that.
+- Several GB of disk: `deps/` takes about 1.6 GB without the Windows SDK, and `target/` comes on top of that.
 
 ## 2. Install packages
 
@@ -86,7 +86,7 @@ sudo pacman -S --needed \
   expat zlib zstd libdisplay-info libelf
 ```
 
-`wine` is in the list because `setup.sh` requires `widl` even when you use Proton. On the maintainer's machine, `widl` came from `wine-staging`.
+`wine` is in the list because `setup.sh` requires `widl` even when you use Proton. If plain `wine` does not provide `widl` on your system, `wine-staging` does.
 
 ## 3. Install Rust
 
@@ -138,7 +138,7 @@ With no arguments it runs `sdk dlls mesa vkd3d wine prefix victory`, in that ord
 
 - `sdk`: unpacks the Windows SDK and CRT into `deps/msvc` with xwin 0.10.0. The cross build needs them.
 - `dlls`: DXC 1.9.2609 (`dxcompiler.dll`, `dxil.dll`), `dxgi.dll` from DXVK 3.1.1, and `d3dcompiler_47.dll`. Each download is checked against a pinned SHA-256.
-- `mesa`: Mesa 26.3.1 with `patches/mesa.patch`, built with meson as the AMD Vulkan driver (RADV) only, installed into `deps/mesa-inst`. This is one of the two long compiles. The maintainer's Mesa build had 809 steps.
+- `mesa`: Mesa 26.3.1 with `patches/mesa.patch`, built with meson as the AMD Vulkan driver (RADV) only, installed into `deps/mesa-inst`. This is one of the two long compiles (about 800 build steps).
 - `vkd3d`: vkd3d-proton at a pinned commit with `patches/vkd3d.patch`, cross-built with mingw-w64.
 - `wine`: does nothing when Proton is found. Without Proton, it builds a patched `wineserver` from the Wine source tag that matches `wine --version`. If the patch does not apply, it falls back to the system `wineserver`.
 - `prefix`: creates the Wine prefix in `local/prefix` if it is missing, then copies the D3D12, DXGI and d3dcompiler DLLs into it.
@@ -205,8 +205,6 @@ Notes:
 - The scripts never download Proton. Install Proton - Experimental through Steam, or unpack GE-Proton into `~/.local/share/Steam/compatibilitytools.d/`.
 - The README recommends Proton over system Wine.
 - With system Wine, `./setup.sh wine` builds the patched `wineserver`. `tools/play-wine.sh` bind-mounts it over `wineserver` inside the launcher's private mount namespace. If your system Wine changes version, the launcher asks you to run `./setup.sh wine` again.
-
-`run-proton.sh` is not part of this branch. It exists only in the maintainer's own copy. That script runs `proton runinprefix` from a custom build named `Proton-Experimental-viewtree-homebo-ww`, which it looks for under `~/.steam/steam/compatibilitytools.d/` unless `PROTON_DIR` is set. The scripts here do not say where that build comes from. You don't need it.
 
 ## 10. GPU and system notes
 
