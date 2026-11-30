@@ -486,4 +486,16 @@ Checked after the analysis, on the same scene (36 lines in the world each, the c
 
 - **vkd3d's clears of new memory are not the source** [fact]: skipping them for texture heaps changes nothing here, and in two hand-driven sessions it came out worse (197 → 313 frames of 100 ms or more, one pair).
 - **Mapping title memory whole does not take the page-table work away** [fact]: with `VICTORY_LAZY=0` the long frames go up, not down.
-- **Next test** [hypothesis]: the 64 KiB page-table updates go through a kernel SDMA queue that every graphics job waits behind. amdgpu can write page tables with the processor instead (`amdgpu.vm_update_mode=3`, kernel parameter; needs the page tables visible to the processor, which Resizable BAR gives). A boot with it, the same sweep and a kernel trace show whether the scheduler's 29 ms (p50) between submission and run go away.
+- **The 29 ms between submission and run is the queue, not a kernel hold** [fact, runs um2-a/um2-b]: graphics jobs with no page-table update queued since the one before them wait as long (p50 29.5 ms) as those with updates in front (26.7 ms); the process simply runs about one card frame ahead of the card. Points 4 and 5 above read it as a hold behind the SDMA page-table stream; that part does not hold. What does: a page-table update that replaces a mapping waits for all of the process's work in flight (the kernel's `amdgpu_vm_clear_freed` syncs to the VM's reservation), and every later submission of the process, on any queue, waits for the latest update (`vm->last_update` in `amdgpu_cs_vm_handling`). So a copy-queue job is about a card frame late whenever mappings changed, which is all the time while streaming.
+- **`amdgpu.vm_update_mode=3` is worse** [fact, run sw-vm3a, stopped after 17 lines]: page tables written by the processor put the cost on our threads: 67-85 ms frames while turning, preparing 33-42 ms a frame.
+- **The ioctls themselves** [fact, a local counter in RADV's flush]: about 775,000 page-table operations of 64 KiB in a 36-line sweep, 22.6 s inside the ioctls, the longest flush 102 ms; on the submitting threads 100-120 ms a second (kernel trace: `victory-submit`, `vkd3d_queue`). Issuing them after the driver's lock instead of under it (so the title's threads mapping pages do not wait) changed nothing (221 against 163 frames of 100 ms or more, one pair) and was dropped.
+- **The wait that reaches frames: uploads ahead** [fact]. `VICTORY_UPLOAD_AHEAD=1` (set by `run.sh` until now) puts the first upload of a texture on a copy queue; a list that records an upload of the same texture waits for that copy to land (`texture::ahead::listed`, up to a second), and the copy is a card frame late (above). Off, in the same session, back to back:
+
+  | | Uploads ahead on (two runs) | Off (two runs) |
+  |---|---|---|
+  | Frames ≥ 100 ms | 163, 172 | 115, 103 |
+  | p99 (median of lines) | 132, 143 ms | 124, 119 ms |
+  | Mean | 51.1, 54.0 ms | 51.3, 51.0 ms |
+  | Preparing a frame | 11.9, 11.6 ms | 14.1, 14.1 ms |
+
+  Off, the uploads are recorded into the lists (2.5 ms a frame more preparing) and no frame waits for the copy queue. `run.sh` no longer sets it.
