@@ -355,11 +355,17 @@ pub fn repair_shaders(dir: &Path) -> std::io::Result<()> {
     }
     let next = AtomicUsize::new(0);
     let repaired = AtomicUsize::new(0);
+    let refused = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..super::prepared::jobs().min(ranges.len())).map(|_| scope.spawn(|| -> std::io::Result<()> {
             while let Some(bytes) = ranges.get(next.fetch_add(1,Ordering::Relaxed)) {
                 if !crate::shader_cache::on_disk(&build,bytes) {
-                    crate::shader_cache::precompile(bytes).map_err(std::io::Error::other)?;
+                    // The list is the cache's, shared by builds: a shader another translator took and this
+                    // one refuses is left out, and the warm-up leaves its pipelines out (`warm-bad.txt`).
+                    if let Err(why) = crate::shader_cache::precompile(bytes) {
+                        if refused.fetch_add(1,Ordering::Relaxed) < 4 { println!("a known shader does not translate with this build, left out: {why}"); }
+                        continue;
+                    }
                     if !crate::shader_cache::on_disk(&build,bytes) { return Err(std::io::Error::other("shader translation not saved")); }
                     let n = repaired.fetch_add(1,Ordering::Relaxed)+1;
                     if n == 1 || n.is_multiple_of(500) { println!("{n} shader translations repaired"); }
