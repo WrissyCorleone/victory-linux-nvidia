@@ -9990,7 +9990,12 @@ impl Meter {
         self.frames += 1;
         let now = std::time::Instant::now();
         if let Some(last) = self.presented.replace(now) {
-            self.times.push(now.duration_since(last).as_secs_f32() * 1e3);
+            let ms = now.duration_since(last).as_secs_f32() * 1e3;
+            self.times.push(ms);
+            // Where it falls among the other lines tells what came with it.
+            if ms >= 100.0 {
+                tracing::info!(ms = format_args!("{ms:.0}"), draws = crate::draw::drawn(), "a long frame");
+            }
         }
         #[cfg(feature = "diagnostics")]
         {
