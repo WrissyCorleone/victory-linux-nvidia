@@ -53,6 +53,7 @@ fn lazily(physical: &mut Physical, ops: &[Op], mode: Mode) -> Option<Result<(), 
     if !victory_gpu::um::lazy::bind(first.section.um?, (first.index * PAGE) as u64, len, base)? {
         return Some(Err(true));
     }
+    super::noted(base, len, first);
     for op in ops {
         let s = op.slice.as_ref().unwrap();
         if let Some((n, old)) = physical.views.insert(op.at, (PAGE, s.clone())) { shown_mut().forget(op.at, n, &old); }
@@ -91,6 +92,7 @@ fn run(physical: &mut Physical, ops: &[Op], mode: Mode) -> Result<(), bool> {
             if mode == Mode::Open { for op in ops { if release(op.at) { physical.holes.insert(op.at, PAGE); } } }
             return Err(true);
         }
+        super::noted(base, len, first);
         for op in ops {
             let s = op.slice.as_ref().unwrap();
             let mut old = 0;

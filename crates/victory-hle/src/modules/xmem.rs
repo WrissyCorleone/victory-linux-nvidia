@@ -249,29 +249,18 @@ fn census() -> bool {
     *ON
 }
 
-/// Before the title maps physical pages (`(address, page number)`): counted
-/// for the census, and a pool first mapped write-combined moved to the card
-/// (`VICTORY_PHYSICAL_TO_CARD=1`, [`Section::settle`]).
+/// Before the title maps physical pages (`(address, page number)`): a pool
+/// first mapped write-combined moved to the card (`VICTORY_PHYSICAL_TO_CARD=1`,
+/// [`Section::settle`]).
 fn before_map(mapped: impl Iterator<Item = (usize, usize)>) {
-    let moving = victory_gpu::um::physical_to_card();
-    if !census() && !moving {
+    if !victory_gpu::um::physical_to_card() {
         return;
     }
-    {
-        let table = page_table();
-        for (at, number) in mapped {
-            let Some(slice) = table.pages.get(&number) else { continue };
-            let combined = combined_at(at);
-            if moving {
-                slice.section.settle(combined == Some(true));
-            }
-            if census() {
-                slice.section.note(slice.index, combined == Some(true));
-            }
+    let table = page_table();
+    for (at, number) in mapped {
+        if let Some(slice) = table.pages.get(&number) {
+            slice.section.settle(combined_at(at) == Some(true));
         }
-    }
-    if census() {
-        census_line();
     }
 }
 
@@ -314,6 +303,20 @@ fn census_line() {
             "physical pages: mapped write-combined, elsewhere, both, never (pages)"
         );
     }
+}
+
+/// The census ([`census`]) of a view of `len` bytes of consecutive pages
+/// from `slice` at `base`, however it was mapped (the title's calls, its
+/// GPU's page-mapping copies, the lazy table).
+fn noted(base: usize, len: usize, slice: &Slice) {
+    if !census() {
+        return;
+    }
+    let combined = combined_at(base) == Some(true);
+    for k in 0..len / PAGE {
+        slice.section.note(slice.index + k, combined);
+    }
+    census_line();
 }
 
 static BACKED: Mutex<BTreeMap<usize, (usize, u32)>> = Mutex::new(BTreeMap::new());
@@ -1008,7 +1011,14 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         return 0;
     };
     let wanted = unified();
-    let unified = if wanted { victory_gpu::um::pool(size as u64, false) } else { None };
+    // `VICTORY_PHYSICAL_VRAM_MB=<n>`: pools of physical pages of n MiB or more
+    // are made on the card (within `VICTORY_UNIFIED_VRAM_MB`), whatever the
+    // title maps them as: what the card gains by reading them there, and
+    // what the processor loses by reaching them through the BAR.
+    static ON_CARD_FROM: LazyLock<Option<usize>> =
+        LazyLock::new(|| std::env::var("VICTORY_PHYSICAL_VRAM_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()));
+    let to_card = ON_CARD_FROM.is_some_and(|mb| size >= mb << 20);
+    let unified = if wanted { victory_gpu::um::pool(size as u64, to_card) } else { None };
     if wanted && unified.is_none() {
         victory_gpu::um::refuse();
     }
@@ -2206,6 +2216,7 @@ fn split(base: usize, len: usize) {
 /// The system calls of [`map`]; `own`: the placeholder at `base` is `len`
 /// long already.
 fn show(base: usize, len: usize, slice: &Slice, own: bool) -> bool {
+    noted(base, len, slice);
     if let Some(id) = slice.section.um {
         return show_unified(base, len, id, slice.index, own);
     }
