@@ -14,7 +14,7 @@ For comparisons, use the same build, the same save and scene, and runs back to b
 
 ## Timeline of a few frames
 
-`VICTORY_TIMELINE=<s>[+<s>..],<frames>,<file>` (diagnostics builds) records from the first present after each time: every span of ours, every wait and what woke it, slow kernel calls and the card's submissions. It writes a Chrome/Perfetto trace and a text summary with the chain of work and waits each present came out of. A window holds at most 60 frames, and writing one takes seconds, so windows at fixed times miss rare hitches; for those, use the `a long frame` line.
+`VICTORY_TIMELINE=<s>[+<s>..],<frames>,<file>` (diagnostics builds) records from the first present after each time: every span of ours, every wait and what woke it, slow kernel calls and the card's submissions. It writes a Chrome/Perfetto trace and a text summary with the chain of work and waits each present came out of. A window holds at most 60 frames, and writing one takes seconds, so windows at fixed times miss rare hitches. For those, add `VICTORY_TIMELINE_LONG=<ms>[,<files>]`: from the first time on, windows of `<frames>` are recorded one after another and only those holding a frame of `<ms>` or more are written (at most `<files>`, 5), with the second they ended at in the file name. The recording itself slows frames (every wait is wrapped, the title's submitting threads are sampled every quarter millisecond), so use it to see what a long frame is made of, not to count them.
 
 ## RGP (where the card's time goes)
 
