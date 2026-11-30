@@ -91,6 +91,8 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 
 The switches of the shared memory are in [docs/unified-memory.md](docs/unified-memory.md#switches).
 
+How frame times, GPU timings (RGP) and GPU memory (RMV) are measured: [docs/profiling.md](docs/profiling.md). Results: [PCIe traffic](docs/pcie-traffic-rgp.md), [where GPU memory lives](docs/gpu-memory-rmv.md).
+
 ## Known issues
 
 - **Series S at 2560x1440.** Series S with `VICTORY_OUTPUT=2560x1440` stops at load: a memory pool of the title's is sized for 1080p. Use Series S at 1920x1080 (scaled by the window) or Series X.
