@@ -24,7 +24,7 @@ Requirements:
 
 ## Playing
 
-`./play.sh` is `./run.sh play` with the settings measured best: the Series S profile, the PC's FidelityFX upscaler, write-combined title memory in VRAM, a 30 fps cap and a borderless window. `./play.sh --help` lists each setting with its reason. Any `VAR=value` argument overrides one; plain `./run.sh play` uses the runtime's own defaults.
+`./play.sh` is `./run.sh play` with the settings measured best: the Series S profile, the PC's FidelityFX upscaler, write-combined title memory in VRAM, a 30 fps cap, a borderless window and mouse look. `./play.sh --help` lists each setting with its reason. Any `VAR=value` argument overrides one; plain `./run.sh play` uses the runtime's own defaults.
 
 On a 2560x1440 screen there are two working choices:
 
@@ -49,6 +49,7 @@ On this card the frame waits on memory traffic over PCIe, not on pixels; the con
 
 - `F3`: show or hide the VIctory panel. `Shift+F3`: full or compact panel. Held with `F3`: an arrow key moves the panel to that corner, `+` or `-` resizes it, `0` resets its size. Those keys do not reach the title while `F3` is held.
 - `Esc`: pause menu. `F2`, `F6` or `` ` ``: free the mouse cursor.
+- Mouse look (`./play.sh`, `VICTORY_KBM_PC=1`): a left click into the window captures the mouse, `F2` or `Esc` frees it. The mouse turns the camera as in a PC game: each frame's movement goes through the inverse of the title's stick curve. `VICTORY_MOUSE_SENS` scales it (base 0.065 degrees a pixel).
 - Key bindings: `config/native-keys.default.txt` (re-read while playing).
 
 ## Settings
@@ -69,6 +70,11 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 | `VICTORY_FSR_4K` | unset | `performance`, `balanced` or `quality`: FSR to 4K (needs `./setup.sh fsr4`) |
 | `VICTORY_UNIFIED_VRAM_MB` | `1024` | MiB of write-combined title memory in VRAM (`0`: no cap; `./play.sh`: `10240`) |
 | `VICTORY_PHYSICAL_TO_CARD` | off | `1`: the pool of physical pages the title maps only for the card moves to VRAM (`./play.sh`: on; −1.8 ms a frame measured) |
+| `VICTORY_KBM_PC` | off | `1`: mouse look (`./play.sh`: on); needs `VICTORY_NATIVE_INPUT=0` |
+| `VICTORY_NATIVE_INPUT` | `1` (`run.sh`) | `1`: keys and mouse feed the title's own keyboard bindings and raw mouse motion turns the camera; `0` with `VICTORY_KBM_PC=1` for mouse look (`./play.sh`) |
+| `VICTORY_ONE_PAD` | `0` (`run.sh`) | `1`: the keyboard, the mouse and every pad show as one pad (`./play.sh`); `0`: each pad a device of its own |
+| `VICTORY_MOUSE_SENS` | `1` | mouse look sensitivity multiplier |
+| `VICTORY_PAD_DEADZONE` | `0` | a dead zone on the pads' sticks, a share of their travel (0 to 1); `0`: only the title's own |
 | `VICTORY_LAZY` | on | `0`: map the title's pages whole instead of lazily |
 | `VICTORY_PORT_HEAP` | on | `0`: Windows heap instead of mimalloc |
 | `VICTORY_QUAD_BRANCHES` | on | `0`: no quad-wide pixel shader branches under WQM |
@@ -134,6 +140,7 @@ Every change carried here keeps its author in git; ported commits name their sou
 - **ryuki** ([YukiRyuu/RYUKI-7900XT](https://github.com/YukiRyuu/RYUKI-7900XT)), from Op-lite's OP-lite: the mimalloc build feature.
 - **codec-d** (cool_fox fork): two presented planes composed into one image (`VICTORY_PLANES`).
 - [PastiiJay/klbf-lab](https://github.com/PastiiJay/klbf-lab) (Op-lite's `VICTORY_PLANE_NOW`): the stale presented plane.
+- **Skrills68** ([Skrills68/Valhalla-xmem](https://github.com/Skrills68/Valhalla-xmem) 23c507b25): mouse look (`VICTORY_KBM_PC`), the pad dead zone and scripted keys in release builds.
 - [fxceless/victory-fork](https://github.com/fxceless/victory-fork) c36971b2, [DexNom/VIctory](https://github.com/DexNom/VIctory) bc3cd4b0, [Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD) 18e57db8, victory-amd 4436f8f1: the fixes named after them in the code.
 - [XCL](https://github.com/ivall/xcl) by **ivall**: emulation of the console CPU's instructions a PC may lack (`crates/victory-loader/src/console_insn*.rs`; see License).
 - [hotdaduska/hotscarlett](https://git.ctag-cf.com/hotdaduska/hotscarlett), [Neptune](https://github.com/zm0kiemedia/Neptune_VI) 25fbf69 and [myokex/victory-amd](https://github.com/myokex/victory-amd) c3723f3: `VICTORY_NAN_GUARD`, `VICTORY_EARLY_DEPTH` and DirectStorage worker tuning, through coasting; proneonn/Vertex: native keyboard and mouse, pool reclamation and VRAM tuning ideas, through coasting.

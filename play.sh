@@ -9,6 +9,9 @@ settings=(
   "VICTORY_EARLY_ALL=1|pipelines prepared at creation: fewer hitches"
   "VICTORY_FRAME_INTERVAL_MS=33|30 fps cap, even pacing (0: uncapped)"
   "VICTORY_WINDOW=borderless|frameless, covers the primary screen"
+  "VICTORY_KBM_PC=1|mouse look: the mouse turns the camera as in a PC game"
+  "VICTORY_NATIVE_INPUT=0|run.sh's native keyboard and mouse mode off (mouse look needs it off)"
+  "VICTORY_ONE_PAD=1|keyboard, mouse and any pad act as one pad (run.sh: one device each)"
 )
 usage() {
   cat <<'EOF'
