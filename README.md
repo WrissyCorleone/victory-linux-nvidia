@@ -68,6 +68,7 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 | `VICTORY_FIDELITYFX_HOST` | off | `1`: the PC's FidelityFX upscaler serves the title's (needs `./setup.sh fsr4`) |
 | `VICTORY_FSR_4K` | unset | `performance`, `balanced` or `quality`: FSR to 4K (needs `./setup.sh fsr4`) |
 | `VICTORY_UNIFIED_VRAM_MB` | `1024` | MiB of write-combined title memory in VRAM (`0`: no cap; `./play.sh`: `10240`) |
+| `VICTORY_PHYSICAL_TO_CARD` | off | `1`: the pool of physical pages the title maps only for the card moves to VRAM (`./play.sh`: on; −1.8 ms a frame measured) |
 | `VICTORY_LAZY` | on | `0`: map the title's pages whole instead of lazily |
 | `VICTORY_PORT_HEAP` | on | `0`: Windows heap instead of mimalloc |
 | `VICTORY_QUAD_BRANCHES` | on | `0`: no quad-wide pixel shader branches under WQM |

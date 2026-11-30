@@ -39,7 +39,20 @@ flowchart LR
   - the card has a `DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT` memory type of at least 4 GiB (Resizable BAR on);
   - the VRAM pools stay under `VICTORY_UNIFIED_VRAM_MB`.
 
-  Otherwise the pool is cached system RAM. Physical pages are always RAM (`xmem.rs`, `pool(size, false)`).
+  Otherwise the pool is cached system RAM. Pools of physical pages are RAM too (`XMemAllocatePhysicalPages`), unless one of the switches below moves them.
+
+### Pools of physical pages
+
+The title allocates its physical pages in a few large pools and maps them into its reservations, at more than one address if it likes. Each pool is one `VkDeviceMemory`; the card reads a pool in RAM over PCIe. Measured on the reference box (`VICTORY_PHYSICAL_CENSUS=1` logs, every 10 s, which pages of each pool were mapped where the title asked for write-combined memory, elsewhere, both or never):
+
+| Pool | Mapped | What it means |
+|---|---|---|
+| 297 MB | only into a write-combined reservation of the GPU's | the card's hot buffers; the CPU barely reads it (6 MiB a run read back from the card once it is there) |
+| 3977 MB | 1:1 into one cacheable view of the title's | read on the CPU: on the card, loading stalls; stays in RAM |
+| 220 MB, 185 MB | cacheable reservations | stay in RAM |
+
+- `VICTORY_PHYSICAL_TO_CARD=1` moves a pool to the card before anything has used it when the title's first mapping of it lands in a write-combined reservation (`Section::settle`, `um::pool_to_card`, after lobomfz/VIctory-xmem `cd811c1b5`): here the 297 MB pool. Measured with the same build back to back: 34.0 / 34.7 ms a frame without, 32.1 / 32.9 ms with.
+- `VICTORY_PHYSICAL_VRAM_MB=<n>` makes pools of n MiB or more on the card whatever the title maps them as. With the 3977 MB pool on the card the title did not get through loading in 15 minutes: its CPU reads of that pool cross the BAR uncached. Only for experiments.
 
 ## How the driver shows one page twice
 
@@ -123,12 +136,15 @@ Defaults are the code's; `run.sh play` sets some of them, shown in the last colu
 | `VICTORY_CARD_ARENAS` | off | card-side page copies for memory read by address | `1` |
 | `VICTORY_CARD_RAM_READS` | off | diagnostics: count bytes bound per frame by where the card reads them | |
 | `VICTORY_PORT_HEAP` | on | `0`: Windows heap instead of mimalloc | |
+| `VICTORY_PHYSICAL_TO_CARD` | off | `1`: a pool of physical pages first mapped write-combined moves to the card before first use | (`play.sh`: `1`) |
+| `VICTORY_PHYSICAL_VRAM_MB` | unset | experiments: pools of physical pages of n MiB or more made on the card | |
+| `VICTORY_PHYSICAL_CENSUS` | off | diagnostics: where the title maps each physical page, every 10 s | |
 | `RADV_LAZY_L2_WRITEBACK` | on | `0`: write back L2 at every barrier | `1` |
 
 ## Limits
 
 - **AMD only.** Everything above depends on `patches/mesa.patch`.
 - **Resizable BAR** is needed for VRAM pools. Without it the runtime warns once and keeps title memory in RAM, where the card reads it over PCIe.
-- **PCIe.** Pools in RAM are read by the card over PCIe on every access. The more of the title's write-combined memory fits in VRAM, the less that costs; physical pages are always in RAM.
+- **PCIe.** Pools in RAM are read by the card over PCIe on every access. With the write-combined pool of physical pages on the card (`VICTORY_PHYSICAL_TO_CARD=1`) the buffers the card reads in place from RAM fell from ~268 MB to ~5 MB a frame on the reference box, for 1.8 ms a frame: the rest of the card's PCIe traffic is elsewhere (card copies, texture uploads; not yet measured).
 - **Missing pages.** A shader that reads a page with nothing bound reads zeros, and its stores there are lost.
 - **4 KiB driver pages.** The alias interface installs 4 KiB pages, so the card's view of a partly mapped 64 KiB console page is per 4 KiB.
