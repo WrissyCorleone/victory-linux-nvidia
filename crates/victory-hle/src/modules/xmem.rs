@@ -202,6 +202,9 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && spanned {
         victory_gpu::um::reservation(at as usize, size, reserved && flags & (0x20 | GRAPHICS) == 0x21);
         if reserved {
+            RESERVED.lock().unwrap_or_else(|e| e.into_inner()).insert(at as usize, (size, asked & 0x400 != 0));
+        }
+        if reserved {
             victory_gpu::um::lazy::reserved(at as usize, size);
         }
     }
@@ -221,6 +224,96 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
+}
+
+/// The title's reservations for physical pages: base, bytes, and whether it
+/// asked for them write-combined.
+static RESERVED: Mutex<BTreeMap<usize, (usize, bool)>> = Mutex::new(BTreeMap::new());
+
+/// Whether `at` lies in a reservation the title asked for write-combined;
+/// `None` outside every reservation known.
+fn combined_at(at: usize) -> Option<bool> {
+    RESERVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .range(..=at)
+        .next_back()
+        .filter(|&(&base, &(size, _))| at - base < size)
+        .map(|(_, &(_, combined))| combined)
+}
+
+/// `VICTORY_PHYSICAL_CENSUS=1`: which physical pages the title maps where
+/// ([`Section::note`], [`census_line`]).
+fn census() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_PHYSICAL_CENSUS").is_some_and(|v| v == "1"));
+    *ON
+}
+
+/// Before the title maps physical pages (`(address, page number)`): counted
+/// for the census, and a pool first mapped write-combined moved to the card
+/// (`VICTORY_PHYSICAL_TO_CARD=1`, [`Section::settle`]).
+fn before_map(mapped: impl Iterator<Item = (usize, usize)>) {
+    let moving = victory_gpu::um::physical_to_card();
+    if !census() && !moving {
+        return;
+    }
+    {
+        let table = page_table();
+        for (at, number) in mapped {
+            let Some(slice) = table.pages.get(&number) else { continue };
+            let combined = combined_at(at);
+            if moving {
+                slice.section.settle(combined == Some(true));
+            }
+            if census() {
+                slice.section.note(slice.index, combined == Some(true));
+            }
+        }
+    }
+    if census() {
+        census_line();
+    }
+}
+
+/// The sections of physical pages made so far ([`census_line`]).
+static SECTIONS: Mutex<Vec<std::sync::Weak<Section>>> = Mutex::new(Vec::new());
+
+/// Every 10 s: per pool of physical pages, how many of its pages the title
+/// mapped only where it asked for write-combined memory, only elsewhere,
+/// both, or never, and whether the pool is on the card.
+fn census_line() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let last = LAST.load(Ordering::Relaxed);
+    if now < last + 10 || LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let mut sections = SECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    sections.retain(|s| s.strong_count() > 0);
+    for section in sections.iter().filter_map(std::sync::Weak::upgrade) {
+        let [mut only_combined, mut only_other, mut both] = [0usize; 3];
+        for page in 0..section.pages {
+            let bit = |kind: usize| section.mapped[kind][page / 64].load(Ordering::Relaxed) >> (page % 64) & 1 != 0;
+            match (bit(0), bit(1)) {
+                (true, false) => only_combined += 1,
+                (false, true) => only_other += 1,
+                (true, true) => both += 1,
+                (false, false) => {}
+            }
+        }
+        let home = section.home.lock().unwrap_or_else(|e| e.into_inner());
+        tracing::info!(
+            pool = ?section.um,
+            mb = (section.pages * PAGE) >> 20,
+            only_combined,
+            only_other,
+            both,
+            never = section.pages - only_combined - only_other - both,
+            settled = home.1,
+            on_card = home.2,
+            "physical pages: mapped write-combined, elsewhere, both, never (pages)"
+        );
+    }
 }
 
 static BACKED: Mutex<BTreeMap<usize, (usize, u32)>> = Mutex::new(BTreeMap::new());
@@ -575,6 +668,39 @@ struct Section {
     window: std::sync::OnceLock<usize>,
     /// A bit per page: committed, as far as [`Section::window`] asked.
     committed: Box<[std::sync::atomic::AtomicU64]>,
+    /// Unified sections: the driver's view of the pool; whether anything
+    /// was mapped or written yet (the pool may move to the card until then:
+    /// nothing holds an address of it); whether it moved.
+    home: Mutex<(usize, bool, bool)>,
+    /// A bit per page the title mapped where it asked for write-combined
+    /// memory [0], and elsewhere [1] (`VICTORY_PHYSICAL_CENSUS=1`).
+    mapped: [Box<[std::sync::atomic::AtomicU64]>; 2],
+}
+
+impl Section {
+    fn note(&self, index: usize, combined: bool) {
+        if index < self.pages {
+            self.mapped[usize::from(!combined)][index / 64].fetch_or(1 << (index % 64), Ordering::Relaxed);
+        }
+    }
+
+    /// Before pages of the section are first mapped: a pool the title maps
+    /// write-combined first moves to the card, as its committed
+    /// write-combined memory is (`back`). From lobomfz/VIctory-xmem
+    /// cd811c1b5; the in-place census is told the new view too.
+    fn settle(&self, combined: bool) {
+        let Some(id) = self.um else { return };
+        let mut home = self.home.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::replace(&mut home.1, true) || !combined {
+            return;
+        }
+        if let Some(window) = victory_gpu::um::pool_to_card(id) {
+            home.0 = window;
+            home.2 = true;
+            victory_gpu::title_memory_section_window(self.handle as usize, window);
+            victory_gpu::um::lazy::warm_pool(id);
+        }
+    }
 }
 
 impl Section {
@@ -596,10 +722,16 @@ impl Section {
         if (!*ON && self.um.is_none()) || index + n > self.pages {
             return None;
         }
-        let base = *self.window.get_or_init(|| {
-            // SAFETY: the whole of a section we own.
-            unsafe { MapViewOfFile(self.handle, FILE_MAP_WRITE, 0, 0, self.pages * PAGE) }.Value as usize
-        });
+        let base = if self.um.is_some() {
+            let mut home = self.home.lock().unwrap_or_else(|e| e.into_inner());
+            home.1 = true;
+            home.0
+        } else {
+            *self.window.get_or_init(|| {
+                // SAFETY: the whole of a section we own.
+                unsafe { MapViewOfFile(self.handle, FILE_MAP_WRITE, 0, 0, self.pages * PAGE) }.Value as usize
+            })
+        };
         if base == 0 {
             return None;
         }
@@ -926,11 +1058,14 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         handle,
         um: unified.map(|u| u.0),
         pages: n,
-        window: unified.map_or_else(std::sync::OnceLock::new, |u| std::sync::OnceLock::from(u.1)),
+        window: std::sync::OnceLock::new(),
         committed: (0..n.div_ceil(64))
             .map(|_| std::sync::atomic::AtomicU64::new(if unified.is_some() { u64::MAX } else { 0 }))
             .collect(),
+        home: Mutex::new((unified.map_or(0, |u| u.1), false, false)),
+        mapped: std::array::from_fn(|_| (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect()),
     });
+    SECTIONS.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&section));
     let mut table = page_table_mut();
     let Some(first) = table.take(n) else {
         drop(table);
@@ -1448,6 +1583,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     {
         arrange(base, pages);
     }
+    if let Some(pages) = &pages {
+        before_map(pages.iter().enumerate().map(|(i, &page)| (base + i * PAGE, page)));
+    }
     let mut costed = Costed::begin(Some(n));
     let _called = victory_gpu::timeline::span("the title's XMemMapPhysicalPages");
     let _busy = Busy::begin();
@@ -1522,6 +1660,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
             .map(|i| unsafe { (*addresses.add(i) as usize, if pages.is_null() { 0 } else { *pages.add(i) }) })
             .collect();
         if wanted.iter().all(|w| w.0 % PAGE == 0) {
+            before_map(wanted.iter().copied().filter(|w| w.1 != 0));
             return scatter(&wanted).into();
         }
     }
@@ -2310,6 +2449,7 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         if kind & MEM_RELEASE != 0 {
             unback(address as usize);
             victory_gpu::um::span_gone(address as usize);
+            RESERVED.lock().unwrap_or_else(|e| e.into_inner()).remove(&(address as usize));
         }
         victory_gpu::um::lazy::eager(address as usize, size, false);
         victory_gpu::title_memory_freed(address as usize, size);

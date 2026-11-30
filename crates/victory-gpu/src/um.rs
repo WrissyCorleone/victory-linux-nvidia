@@ -231,6 +231,8 @@ unsafe impl Sync for Um {}
 
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 static LIVE_VRAM: AtomicU64 = AtomicU64::new(0);
+/// Write-combined title memory left in RAM because the card's cap was taken.
+static OVER_CAP: AtomicU64 = AtomicU64::new(0);
 
 fn vram_cap_bytes() -> u64 {
     static CAP: OnceLock<u64> = OnceLock::new();
@@ -628,17 +630,32 @@ impl Um {
     }
 
     fn memory(&self, bytes: u64, combined: bool) -> Option<(u64, usize, bool)> {
-        let cap = vram_cap_bytes();
-        let fits_vram = cap == 0 || LIVE_VRAM.load(Ordering::Relaxed).saturating_add(bytes) <= cap;
-        if combined
-            && fits_vram
-            && let Some(kind) = self.vram
-            && let Some((memory, window)) = self.memory_of(bytes, kind)
-        {
-            LIVE_VRAM.fetch_add(bytes, Ordering::Relaxed);
-            return Some((memory, window, true));
+        if combined && let Some(got) = self.card_memory(bytes) {
+            return Some((got.0, got.1, true));
         }
         self.memory_of(bytes, self.ram).map(|(memory, window)| (memory, window, false))
+    }
+
+    /// Card memory for title memory, within `VICTORY_UNIFIED_VRAM_MB`: the
+    /// bytes are counted in [`LIVE_VRAM`] before the allocation, so two
+    /// pools made at once cannot both pass the cap.
+    fn card_memory(&self, bytes: u64) -> Option<(u64, usize)> {
+        let kind = self.vram?;
+        let cap = vram_cap_bytes();
+        if LIVE_VRAM
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |live| {
+                (cap == 0 || live.saturating_add(bytes) <= cap).then_some(live + bytes)
+            })
+            .is_err()
+        {
+            OVER_CAP.fetch_add(bytes, Ordering::Relaxed);
+            return None;
+        }
+        let got = self.memory_of(bytes, kind);
+        if got.is_none() {
+            LIVE_VRAM.fetch_sub(bytes, Ordering::Relaxed);
+        }
+        got
     }
 
     fn memory_of(&self, bytes: u64, memory_type: u32) -> Option<(u64, usize)> {
@@ -737,6 +754,39 @@ pub fn pool(bytes: u64, combined: bool) -> Option<(u32, usize)> {
     lazy::pool_opened(id, window, bytes);
     tracing::debug!(id, kb = bytes >> 10, vram, "unified memory: a pool of title memory in the card driver's own");
     Some((id as u32, window))
+}
+
+/// `VICTORY_PHYSICAL_TO_CARD=1`: [`pool_to_card`] is asked for.
+pub fn physical_to_card() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PHYSICAL_TO_CARD").is_some_and(|v| v == "1"))
+}
+
+/// Moves pool `id` (physical pages in RAM) to the card before anything has
+/// used it: nothing is mapped of it and nothing was written through its
+/// window, so no address of the old memory is held. The new window, or
+/// `None` if the pool is in use, already on the card, or does not fit
+/// `VICTORY_UNIFIED_VRAM_MB`. From lobomfz/VIctory-xmem cd811c1b5.
+pub fn pool_to_card(id: u32) -> Option<usize> {
+    let um = get()?;
+    let mut state = um.state();
+    let pool = state.pools.get_mut(id as usize)?.as_mut()?;
+    if pool.vram || pool.dead || pool.views != 0 {
+        return None;
+    }
+    let bytes = pool.bytes;
+    let (memory, window) = um.card_memory(bytes)?;
+    let old = std::mem::replace(&mut pool.memory, memory);
+    pool.vram = true;
+    drop(state);
+    STATS[0].fetch_sub(bytes, Ordering::Relaxed);
+    STATS[1].fetch_add(bytes, Ordering::Relaxed);
+    let closed = lazy::pool_closing(id as usize);
+    unsafe { (um.free)(um.device, old, std::ptr::null()) };
+    drop(closed);
+    lazy::pool_opened(id as usize, window, bytes);
+    tracing::info!(id, mb = bytes >> 20, "unified memory: a pool of physical pages moved to the card before its first use, the title maps it write-combined");
+    Some(window)
 }
 
 pub fn pool_gone(id: u32) {
@@ -1528,9 +1578,11 @@ pub(crate) fn line() -> Option<String> {
         tracing::info!("{line}");
     }
     Some(format!(
-        "unified memory: {} MB in RAM, {} MB in VRAM in {pools} pools shown at {views} places; {} maps, {} unmaps; on the card {} ({} refused); {} title buffers and windows in place, {} of 64 KiB or more left to copies; {} MiB streamed from VRAM, {} MiB of duplicate texture checks skipped; texture versions: {} MiB skipped, {} MiB read, {partial} partial updates, {misses} audit misses",
+        "unified memory: {} MB made in RAM, {} MB made in VRAM ({} MB in VRAM now, {} MB left in RAM by the cap) in {pools} pools shown at {views} places; {} maps, {} unmaps; on the card {} ({} refused); {} title buffers and windows in place, {} of 64 KiB or more left to copies; {} MiB streamed from VRAM, {} MiB of duplicate texture checks skipped; texture versions: {} MiB skipped, {} MiB read, {partial} partial updates, {misses} audit misses",
         s[0] >> 20,
         s[1] >> 20,
+        LIVE_VRAM.load(Ordering::Relaxed) >> 20,
+        OVER_CAP.load(Ordering::Relaxed) >> 20,
         s[2],
         s[3],
         s[4],
