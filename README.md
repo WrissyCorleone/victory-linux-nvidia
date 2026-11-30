@@ -79,7 +79,7 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 | `VICTORY_AMBIENT_MOST` | `2.2` | most light from diffuse probes with ray tracing off |
 | `VICTORY_RECORDS` | on | `0`: descriptor records off |
 | `VICTORY_STAND_IN_REMAKE` | auto | stand-in views made anew, not copied (auto: where the host's views are 64 bytes) |
-| `VICTORY_TITLE_WATCHDOG` | off | `1`: the title's hang handler stops the run as on the console |
+| `VICTORY_TITLE_WATCHDOG` | off | `1`: the title's hang handlers (a cross-queue wait's and its heartbeat watchdog) stop the run as on the console |
 | `VICTORY_SKIP_BINK` | off | `1`: skip the title's movies that play once (logos, intro); `all`: the looping menu backgrounds too (they stay dark) |
 | `VICTORY_BVH_BUILDER` | off | `1`: experimental ray tracing |
 | `VICTORY_LOOP_CAPS` | off | `<hash>=<cap>[,…]`: a lower loop limit for the named shaders (16 hex digits from the log), e.g. `a1b20bc47e3c9597=512,e8c962358d862e3f=512` for the ray traversal lanes stuck on bad nodes; ray tracing only |
