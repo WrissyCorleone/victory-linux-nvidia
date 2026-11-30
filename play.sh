@@ -6,7 +6,6 @@ settings=(
   "VICTORY_FIDELITYFX_HOST=1|PC FidelityFX upscaler, not the console's"
   "VICTORY_UNIFIED_VRAM_MB=10240|MiB of title memory in VRAM (ReBAR)"
   "VICTORY_PHYSICAL_TO_CARD=1|card-only physical pages in VRAM (-1.8 ms)"
-  "VICTORY_REC_BOUNDS=0|fixes faces in close-up cutscenes"
   "VICTORY_EARLY_ALL=1|pipelines prepared at creation: fewer hitches"
   "VICTORY_FRAME_INTERVAL_MS=33|30 fps cap, even pacing (0: uncapped)"
   "VICTORY_WINDOW=borderless|frameless, covers the primary screen"

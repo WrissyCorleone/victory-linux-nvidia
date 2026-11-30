@@ -72,7 +72,6 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 | `VICTORY_LAZY` | on | `0`: map the title's pages whole instead of lazily |
 | `VICTORY_PORT_HEAP` | on | `0`: Windows heap instead of mimalloc |
 | `VICTORY_QUAD_BRANCHES` | on | `0`: no quad-wide pixel shader branches under WQM |
-| `VICTORY_REC_BOUNDS` | on | `0`: no bounds check on bone data (fixes faces in close-up cutscenes) |
 | `VICTORY_EARLY_ALL` | off | `1`: prepare every pipeline when the title creates it (fewer hitches) |
 | `VICTORY_NAN_GUARD` | off | `1`: clamp NaN and infinite pixel colours (re-run `./run.sh shaders`) |
 | `VICTORY_EARLY_DEPTH` | off | `1`: early depth test on eligible pixel shaders (re-run `./run.sh shaders`) |

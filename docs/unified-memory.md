@@ -93,7 +93,7 @@ With unified memory the card also reads the title's descriptors where the title 
 - A record carries a tag and the number of a row in the **table of places**: 2^20 entry rows and 2^22 shape rows of 16 bytes, 80 MiB. A row holds the view's title address, its length and the word of the host view that stands for it. The runtime writes a row when a view is made (`entry_made`, `shape_made`).
 - Memory is then read **by address**: each mirror chunk is shown to shaders as one raw view and one unordered view, so a shader reaches any title byte without a per-buffer descriptor. The host views that records stand for live in one canonical host heap of 2^20 view slots.
 - The table lives in a write-combined pool of the runtime's own (`um::own`), on the card when VRAM pools are allowed (`VICTORY_RECORDS_CARD`, on unless `0`), else in an upload heap. The CPU fills it with plain stores, fenced (`_mm_sfence`, `records::before_send`) before the card is given work.
-- **Bounds.** A read through a record past the record's length is sent to `0xFFFFFFF0` and reads zero (`Lower::at` in `crates/victory-shader/src/emit/lower.rs`). With that clamp on, faces in close-ups render wrong; `VICTORY_REC_BOUNDS=0` skips it, and `play.sh` sets `0`.
+- **Bounds.** A read through a record past the record's length reads zero (`Lower::at` in `crates/victory-shader/src/emit/lower.rs`), checked per dword as on the console: a scalar load that runs past the end still reads the dwords before it (lobomfz/VIctory-xmem PR #29). Clamped as a whole load, those dwords read zero and faces in close-ups tore.
 - **Contract.** The table's layout is shared by the translator (`RECORDS_REVISION` and the record constants in `crates/victory-shader/src/emit/shader.rs`) and `records.rs`. Both must describe the same layout; the shader cache keys on the revision. A translator whose revision differs from the host's reads rows that are not there, and the picture goes black.
 
 With `VICTORY_RECORDS=0` the runtime builds host descriptor tables instead, at a cost on the CPU each frame. Upstream reported a black 3D scene with records on, on an RDNA 3 card (lobomfz/VIctory-xmem issue #6); not seen on the RDNA 2 reference box.
@@ -162,7 +162,6 @@ Defaults are the code's; `run.sh play` sets some of them, shown in the last colu
 | `VICTORY_UMA_WORKING_SET` | off | title buffers left in place after a card copy was refused no longer count against that room | `1` |
 | `VICTORY_RECORDS` | on | `0`: host descriptor tables instead of the title's records (on only with unified memory) | |
 | `VICTORY_RECORDS_CARD` | on | `0`: the table of places in an upload heap, not in a pool on the card | |
-| `VICTORY_REC_BOUNDS` | on | `0`: no clamp of reads through a record to its length | (`play.sh`: `0`) |
 | `VICTORY_CARD_RAM_READS` | off | diagnostics: count bytes bound per frame by where the card reads them | |
 | `VICTORY_PORT_HEAP` | on | `0`: Windows heap instead of mimalloc | |
 | `VICTORY_PHYSICAL_TO_CARD` | off | `1`: a pool of physical pages first mapped write-combined moves to the card before first use | (`play.sh`: `1`) |

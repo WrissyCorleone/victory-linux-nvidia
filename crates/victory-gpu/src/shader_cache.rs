@@ -124,10 +124,6 @@ fn build() -> [u8; 32] {
             "VICTORY_MESH_OUTPUT_STRICT",
             "VICTORY_BVH_FENCES",
             "VICTORY_BVH_BOUNDS",
-            // Records' bounds on reads through a record (`lower.rs`'s
-            // `at`): without it here a run with `VICTORY_REC_BOUNDS=0` was
-            // served the translations cached with the bounds.
-            "VICTORY_REC_BOUNDS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
