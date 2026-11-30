@@ -1541,6 +1541,43 @@ mod decoded {
             }
         }
     }
+
+    /// `VICTORY_DSTORAGE_REPEATS=1`: of the requests asked before, how long
+    /// ago and whether to the same destination, a line every 10 s.
+    pub(super) fn repeats(key: &Key, to: usize) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_DSTORAGE_REPEATS").is_some_and(|v| v == "1")) {
+            return;
+        }
+        // New, repeated; of the repeated: same destination, then by age
+        // under 100 ms, 1 s, 10 s, more.
+        static N: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+        static SEEN: Mutex<Option<HashMap<Key, (std::time::Instant, usize)>>> = Mutex::new(None);
+        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        let now = std::time::Instant::now();
+        let was = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(*key, (now, to));
+        match was {
+            None => N[0].fetch_add(1, Relaxed),
+            Some((at, before)) => {
+                N[1].fetch_add(1, Relaxed);
+                N[2].fetch_add(u64::from(before == to), Relaxed);
+                let ms = now.duration_since(at).as_millis();
+                N[3 + usize::from(ms >= 100) + usize::from(ms >= 1000) + usize::from(ms >= 10_000)].fetch_add(1, Relaxed)
+            }
+        };
+        if let Ok(mut last) = LAST.try_lock()
+            && last.get_or_insert(now).elapsed().as_secs() >= 10
+        {
+            *last = Some(now);
+            let n: Vec<u64> = N.iter().map(|c| c.swap(0, Relaxed)).collect();
+            tracing::info!(
+                "dstorage repeats (VICTORY_DSTORAGE_REPEATS): {} new, {} asked before ({} to the same destination); \
+                 since the last time asked: {} under 100 ms, {} under 1 s, {} under 10 s, {} more",
+                n[0], n[1], n[2], n[3], n[4], n[5], n[6]
+            );
+        }
+    }
 }
 
 /// Reads, inflates and/or unpacks, and writes one request.
@@ -1578,6 +1615,16 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
     }
     // Decoded before: copied from the cache, nothing read or decoded.
     let key = decoded::key(request);
+    if let Some(key) = &key {
+        // With PAGE_DESTINATION, the first page of its list stands for where it goes.
+        let to = if options & PAGE_DESTINATION != 0 {
+            // SAFETY: the title's list of page numbers holds one at least.
+            unsafe { *request.destination.cast::<usize>() }
+        } else {
+            request.destination as usize
+        };
+        decoded::repeats(key, to);
+    }
     if let Some(key) = key
         && let Some(bytes) = decoded::get(&key)
         && bytes.len() == size
