@@ -9617,11 +9617,15 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if crate::safecopy::on() {
         // SAFETY: the destination is mapped writable memory of `len` bytes;
-        // a source page that is not there fails the copy.
-        if len >= 4096 && std::is_x86_feature_detected!("sse4.1") && crate::um::dedicated_vram(src as usize, len) {
-            let ok = unsafe { crate::safecopy::read_wc(dst, src, len) };
-            if ok { crate::um::VRAM_READ[0].fetch_add(len as u64, Ordering::Relaxed); }
-            return ok;
+        // a source page that is not there fails the copy. Memory on the card
+        // is read with streaming loads (a plain load over the BAR is one
+        // uncached read each); a page the lazy table has not made for the
+        // processor fails them, and the plain copy goes through its window.
+        if len >= 64 && std::is_x86_feature_detected!("sse4.1") && crate::um::touches_card(src as usize, len) {
+            if unsafe { crate::safecopy::read_wc(dst, src, len) } {
+                crate::um::VRAM_READ[0].fetch_add(len as u64, Ordering::Relaxed);
+                return true;
+            }
         }
         return unsafe { crate::safecopy::copy(dst, src, len) };
     }

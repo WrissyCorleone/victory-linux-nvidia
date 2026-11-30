@@ -3706,7 +3706,7 @@ impl Shadow {
             return;
         }
         let kind = if self.place.is_some() {
-            usize::from(crate::um::dedicated_vram(address as usize, 1))
+            usize::from(crate::um::resident(address as usize, 1))
         } else if self.card.is_some() {
             2
         } else {
