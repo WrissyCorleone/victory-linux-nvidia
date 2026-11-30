@@ -2650,11 +2650,22 @@ fn late_exact() -> bool {
 ///
 /// What is left out with it: the look whether the presented frame is black
 /// (diagnostics; it reads the frame back at once). A frame that is saved
-/// or listed is presented the old way. Once every second and a half a
-/// submission settles the flights all the same, for the sweep that lets
-/// idle host objects go (it needs nothing in the air).
+/// or listed is presented the old way. Once every second and a half the
+/// sweep that lets idle host objects go runs all the same, with flights in
+/// the air ([`sweep_settles`]).
 pub(crate) fn late_free_present() -> bool {
     late_stage() > 2
+}
+
+/// Whether the sweep made when the present is sent ahead settles the flights first
+/// (`VICTORY_SWEEP_SETTLE=1`; off by default). Settling ran the card empty every
+/// 1.5 s: on a walk, 214 frames of 50 ms or more in 5 minutes instead of 71.
+/// What the sweep lets go of does not need it: the lists that may use an object
+/// hold it until they are reset, and the rest is retired past the submissions
+/// running ([`retire`]). (5 minutes walking, no device lost.)
+fn sweep_settles() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_SETTLE").is_some_and(|v| v == "1"))
 }
 
 /// The relay's first stage (`VICTORY_RELAY=1`; off by default; it turns
@@ -6106,12 +6117,16 @@ impl Host {
             SWEPT.store(now_ms(), Ordering::Relaxed);
         } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
             // With the present sent ahead nothing else brings a moment
-            // with nothing in the air: one is made for the sweep.
-            self.settle(&mut submitted, WHY_SYNC);
-            if upcheck::on() {
-                upcheck::at_rest(self);
+            // with nothing in the air: the sweep runs with flights in the
+            // air, and the checks that want rest wait for a moment that has
+            // it (with `VICTORY_SWEEP_SETTLE=1` one is made for them).
+            if sweep_settles() {
+                self.settle(&mut submitted, WHY_SYNC);
+                if upcheck::on() {
+                    upcheck::at_rest(self);
+                }
+                crate::um::check(self);
             }
-            crate::um::check(self);
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
@@ -9923,6 +9938,9 @@ struct Meter {
     logged: crate::clock::Instant,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
+    /// The last present, and the time between presents since the last 5-second line (ms).
+    presented: Option<std::time::Instant>,
+    times: Vec<f32>,
 }
 
 impl Meter {
@@ -9937,6 +9955,8 @@ impl Meter {
             drawn: crate::draw::drawn(),
             logged: now,
             caption: None,
+            presented: None,
+            times: Vec::new(),
         }
     }
 
@@ -9968,6 +9988,10 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.frames += 1;
+        let now = std::time::Instant::now();
+        if let Some(last) = self.presented.replace(now) {
+            self.times.push(now.duration_since(last).as_secs_f32() * 1e3);
+        }
         #[cfg(feature = "diagnostics")]
         {
             self.copy_stats_frames += 1;
@@ -9993,6 +10017,7 @@ impl Meter {
         }
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };
+        let mut times = if five { std::mem::take(&mut self.times) } else { Vec::new() };
         meter_lines(move || {
             // Of a frame, ms preparing submissions and ms waiting for the GPU.
             let [cpu, gpu] = [0, 1].map(|i| {
@@ -10256,6 +10281,21 @@ impl Meter {
                     placed = crate::descriptor::host::PLACED_TEXTURE_SLOTS.load(Ordering::Relaxed),
                     objects = crate::descriptor::host::OBJECT_TEXTURE_SLOTS.load(Ordering::Relaxed)
                 );
+                // Per frame over the 5 s, which the averages above hide: the hitches.
+                if !times.is_empty() {
+                    times.sort_by(f32::total_cmp);
+                    let at = |q: f64| times[((times.len() as f64 * q) as usize).min(times.len() - 1)];
+                    tracing::info!(
+                        "frame times over the line: {} frames, p50 {:.1} ms, p90 {:.1}, p99 {:.1}, most {:.1}; {} of 50 ms or more, {} of 100 ms or more",
+                        times.len(),
+                        at(0.5),
+                        at(0.9),
+                        at(0.99),
+                        times[times.len() - 1],
+                        times.iter().filter(|&&t| t >= 50.0).count(),
+                        times.iter().filter(|&&t| t >= 100.0).count()
+                    );
+                }
                 #[cfg(feature = "diagnostics")]
                 {
                     let put = [0, 1, 2, 3].map(|i| crate::shadow::PUT[i].swap(0, Ordering::Relaxed) as f64 / frames);

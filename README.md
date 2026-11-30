@@ -84,6 +84,7 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 | `VICTORY_SKIP_BINK` | off | `1`: skip the title's movies that play once (logos, intro); `all`: the looping menu backgrounds too (they stay dark) |
 | `VICTORY_BVH_BUILDER` | off | `1`: experimental ray tracing |
 | `VICTORY_LOOP_CAPS` | off | `<hash>=<cap>[,…]`: a lower loop limit for the named shaders (16 hex digits from the log), e.g. `a1b20bc47e3c9597=512,e8c962358d862e3f=512` for the ray traversal lanes stuck on bad nodes; ray tracing only |
+| `VICTORY_SWEEP_SETTLE` | off | `1`: the sweep of idle host objects first waits until the card has run everything sent (the card runs empty every 1.5 s, a long frame each time), as before |
 | `VICTORY_PANEL` | `1` | `compact` or `0`: the panel's initial state |
 | `SAFE` | `0` | `1`: conservative fallback switches |
 | `MUTE` | `0` | `1`: no audio |

@@ -56,6 +56,12 @@ The title allocates its physical pages in a few large pools and maps them into i
 
 Both need what any VRAM pool needs (`VICTORY_UNIFIED_VRAM=1`, Resizable BAR) and stay within `VICTORY_UNIFIED_VRAM_MB`; a pool that does not fit stays in RAM.
 
+**The other pools stay in RAM.** Measured on the reference box with diagnostic switches since removed (2026-11-30, the same scene before and after in one run):
+
+- A copy of the 3977 MB pool, or of the title's own 1162 MB of committed memory, made on the card and shown to the card alone (the processor kept the RAM): no change in frame time (31.3 ms before and after), with the copy within the card's memory. [inference] The card does not read them much.
+- The smaller pools copied the same way: the card was lost within seconds. [inference] The title rewrites them every frame, and a copy that is not kept up to date gives the card stale commands and arguments.
+- The smaller pools made on the card from the start, for both the processor and the card: 82 MB no change, 194 MB 1.9 ms a frame slower, 258 MB and 220 MB loading crawled, 185 MB 255 ms a frame. The title reads them on the processor, through the BAR uncached.
+
 ## How the driver shows one page twice
 
 The runtime passes a chained struct, `MEMORY_ALIAS_INFO_RADV`, to `vkMapMemory2` and `vkUnmapMemory2` (`um.rs`). The patch defines it in `radv_um.h`, with three flags (`mesa.patch:180-200`):
