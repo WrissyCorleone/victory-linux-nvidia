@@ -92,11 +92,11 @@ enum Stop {
 
 #[cfg(test)]
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
-    lower_with_exits(parts, false, false, false)
+    lower_with_exits(parts, false, false, false, None)
 }
 
-pub(super) fn lower_with_exits(parts: &Parts, exits: bool, pages: bool, ray_probe: bool) -> Result<Lowered, ShaderError> {
-    lower_mode(parts, counted_in_threads(parts), exits, pages, ray_probe)
+pub(super) fn lower_with_exits(parts: &Parts, exits: bool, pages: bool, ray_probe: bool, loop_cap: Option<u32>) -> Result<Lowered, ShaderError> {
+    lower_mode(parts, counted_in_threads(parts), exits, pages, ray_probe, loop_cap)
 }
 
 /// Whether the title dispatches the program by a count of threads whose last
@@ -121,15 +121,16 @@ fn counted_in_threads(parts: &Parts) -> bool {
 /// bc3cd4b0, which does so for two of the programs by their digests).
 #[cfg(test)]
 pub(super) fn lower_counted(parts: &Parts, counted: bool) -> Result<Lowered, ShaderError> {
-    lower_mode(parts, counted, false, false, false)
+    lower_mode(parts, counted, false, false, false, None)
 }
 
-fn lower_mode(parts: &Parts, counted: bool, exits: bool, pages: bool, ray_probe: bool) -> Result<Lowered, ShaderError> {
+fn lower_mode(parts: &Parts, counted: bool, exits: bool, pages: bool, ray_probe: bool, loop_cap: Option<u32>) -> Result<Lowered, ShaderError> {
     let mut bad = HashMap::new();
     loop {
         let mut lower = Lower::new(parts, &bad);
         lower.write_pages = pages;
         lower.ray_probe = ray_probe;
+        lower.loop_cap = loop_cap;
         match lower.run(counted, exits) {
             Ok(l) => return Ok(l),
             Err(Stop::Retry(v, why)) => {
@@ -423,6 +424,8 @@ struct Lower<'a> {
     shadow_exits: bool,
     write_pages: bool,
     ray_probe: bool,
+    /// This program's own limit (`loop_cap.rs`, `VICTORY_LOOP_CAPS`).
+    loop_cap: Option<u32>,
 }
 
 /// Iterations after which a loop is left (per entry into it), unless
@@ -2249,6 +2252,7 @@ impl<'a> Lower<'a> {
             shadow_exits: false,
             write_pages: false,
             ray_probe: false,
+            loop_cap: None,
         }
     }
 
@@ -14144,6 +14148,11 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
+        if let Some(cap) = self.loop_cap
+            && super::loop_limit() == LOOP_LIMIT
+        {
+            return cap;
+        }
         match super::loop_limit() {
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,

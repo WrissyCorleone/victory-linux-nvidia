@@ -99,6 +99,7 @@ mod sampler;
 mod shader;
 pub mod shadow_mask;
 pub mod ray_probe;
+pub mod loop_cap;
 pub mod write_pages;
 mod threading;
 #[cfg(windows)]
@@ -838,6 +839,7 @@ fn emit_program(
         shadow_mask::applies_to(c.bytes),
         write_pages::applies_to(c.bytes),
         ray_probe::applies_to(c.bytes),
+        loop_cap::cap_for(c.bytes),
     )?;
     let wave_size = l.wave_size;
     let shader = HostShader {
