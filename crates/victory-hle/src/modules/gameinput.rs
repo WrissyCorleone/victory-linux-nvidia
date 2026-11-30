@@ -2034,6 +2034,9 @@ mod host {
                         pad.buttons |= button;
                     }
                 }
+                if let Some((x, y)) = self.script_look.stick() {
+                    (pad.right_x, pad.right_y) = (x, y);
+                }
             }
             Some(pad)
         }
