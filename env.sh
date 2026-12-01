@@ -21,7 +21,10 @@ if [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
       /usr/share/steam/compatibilitytools.d/proton-cachyos-slr \
       "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* \
       "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" \
-      "$HOME/.local/share/Steam/steamapps/common"/Proton*; do
+      "$HOME/.local/share/Steam/steamapps/common"/Proton* \
+      "$HOME/.steam/root/compatibilitytools.d"/GE-Proton* \
+      "$HOME/.steam/root/steamapps/common/Proton - Experimental" \
+      "$HOME/.steam/root/steamapps/common"/Proton*; do
       if [ -x "$cand/files/bin/wine" ]; then
         PROTON_DIR="$cand"
         break
@@ -43,4 +46,24 @@ else
   export WINESERVER_BIN="${PATCHED_WINESERVER:-$(command -v wineserver 2>/dev/null || echo wineserver)}"
 fi
 
+mesa_lib_dir=$root/deps/mesa-inst/lib/x86_64-linux-gnu
+if [ -d "$mesa_lib_dir" ]; then
+  export LD_LIBRARY_PATH="$mesa_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 win() { printf 'Z:%s' "${1//\//\\}"; }
+
+require_clang_cl() {
+  if ! command -v clang-cl >/dev/null 2>&1; then
+    echo "clang-cl 19 or newer is required; install clang-tools-19 or newer" >&2
+    return 1
+  fi
+
+  local version_line version
+  version_line=$(clang-cl --version | sed -n '1p')
+  version=$(sed -nE 's/.*version ([0-9]+).*/\1/p' <<<"$version_line")
+  if [[ ! "$version" =~ ^[0-9]+$ ]] || (( version < 19 )); then
+    echo "clang-cl 19 or newer is required by the Windows SDK; found: ${version_line:-unknown}" >&2
+    return 1
+  fi
+}

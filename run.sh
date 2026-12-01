@@ -79,6 +79,12 @@ if [ -f "$root/run.conf" ]; then
   set +a
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# Keep the host D3D12 device on the NVIDIA adapter selected by the Vulkan ICD.
+case "${VK_DRIVER_FILES:-}" in
+  *[Nn][Vv][Ii][Dd][Ii][Aa]*)
+    export VICTORY_D3D12_ADAPTER="${VICTORY_D3D12_ADAPTER:-NVIDIA}"
+    ;;
+esac
 if [ "$mode" = play ] && [ "${VICTORY_BVH_BUILDER:-0}" = 1 ] && [ -z "${VICTORY_AMBIENT_RT+x}" ]; then
   export VICTORY_AMBIENT_RT=0.7,1.5
 fi

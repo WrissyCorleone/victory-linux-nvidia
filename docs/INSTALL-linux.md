@@ -16,9 +16,19 @@ The short version, after steps 1 to 5:
 
 - An AMD GPU. The runtime uses a patched Mesa RADV driver that the scripts build. NVIDIA is not supported.
 - Resizable BAR on. In the BIOS it is called "Resizable BAR" or "Above 4G Decoding". The README lists it as a prerequisite. The scripts do not check it.
-- Your dump: a folder that contains `game_scarlett_master.exe` (for play) and `shaders.rpf` (for the shader step).
-- Internet access during setup: GitHub (including raw.githubusercontent.com), gitlab.freedesktop.org, PyPI, crates.io, and the Windows SDK that xwin downloads. gitlab.winehq.org is needed only without Proton.
+- The Game Folder: contains a Game EXE (for play) and `shaders.rpf` (for the shader step).
+- Internet access during setup: GitHub (including raw.githubusercontent.com), gitlab.freedesktop.org, PyPI, crates.io, and the Windows SDK that xwin downloads. If your system libdrm is too old, Mesa also downloads its pinned libdrm fallback from dri.freedesktop.org (or WrapDB). gitlab.winehq.org is needed only without Proton.
 - Several GB of disk: `deps/` takes about 1.6 GB without the Windows SDK, and `target/` comes on top of that.
+
+### Experimental NVIDIA shader path
+
+NVIDIA is not a supported runtime target. For shader diagnostics, select its Vulkan ICD and D3D12 adapter explicitly:
+
+```sh
+./run.sh shaders VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json
+```
+
+`VICTORY_D3D12_ADAPTER` accepts an adapter-name substring or DXGI index. When the selected ICD path contains `nvidia`, `run.sh` defaults this adapter selector to `NVIDIA`; an explicit value still takes precedence. The shader path remains DXIL through D3D12 and Proton's vkd3d-proton, then Vulkan and NVIDIA's driver. This does not link NVAPI or add a proprietary NVIDIA shader backend. It is only a shader-diagnostics path; the AMD-only unified-memory optimizations are not enabled for NVIDIA.
 
 ## 2. Install packages
 
@@ -31,7 +41,7 @@ sudo apt update
 sudo apt install \
   git curl unzip tar xz-utils gzip sudo util-linux systemd \
   python3 python3-venv ninja-build make flex bison pkg-config build-essential \
-  glslang-tools llvm lld clang-tools-18 wine64-tools \
+  glslang-tools llvm lld clang-tools-19 wine64-tools \
   mingw-w64 binutils-mingw-w64-x86-64
 sudo apt install \
   libdrm-dev libwayland-dev libwayland-bin wayland-protocols \
@@ -41,7 +51,7 @@ sudo apt install \
   libudev-dev libelf-dev libdisplay-info-dev
 ```
 
-The second command holds the libraries Mesa's configure looks for. On other releases, run `apt search --names-only '^clang-tools-[0-9]+$'` and install the newest one in place of `clang-tools-18`.
+The second command holds the libraries Mesa's configure looks for. The Windows SDK headers require `clang-cl` 19 or newer; `clang-tools-19` installs it on Debian 13 and Ubuntu 24.04. On other releases, install a `clang-tools-NN` package with NN at least 19.
 
 Debian and Ubuntu do not put `clang-cl` or `widl` on `PATH`. `clang-cl` is under `/usr/lib/llvm-NN/bin/` and `widl` is under `/usr/lib/wine/`. The scripts call both by plain name, so link them once:
 
@@ -113,10 +123,10 @@ cd victory
 
 Stay on the `main` branch.
 
-## 5. Point run.conf at your dump
+## 5. Point run.conf at The Game Folder
 
 ```sh
-echo 'GAME=<absolute path to your dump folder>' > run.conf
+echo 'GAME="/absolute/path/to/The Game Folder"' > run.conf
 ```
 
 Replace the placeholder by editing the file.
@@ -139,6 +149,8 @@ With no arguments it runs `sdk dlls mesa vkd3d wine prefix victory`, in that ord
 - `sdk`: unpacks the Windows SDK and CRT into `deps/msvc` with xwin 0.10.0. The cross build needs them.
 - `dlls`: DXC 1.9.2609 (`dxcompiler.dll`, `dxil.dll`), `dxgi.dll` from DXVK 3.1.1, and `d3dcompiler_47.dll`. Each download is checked against a pinned SHA-256.
 - `mesa`: Mesa 26.3.1 with `patches/mesa.patch`, built with meson as the AMD Vulkan driver (RADV) only, installed into `deps/mesa-inst`. This is one of the two long compiles (about 800 build steps).
+- If the system libdrm is older than Mesa's required 2.4.133, the Mesa step builds the pinned libdrm 2.4.133 fallback instead.
+- At runtime, `env.sh` prioritizes Mesa's install library directory so RADV loads that fallback instead of the older system libdrm.
 - `vkd3d`: vkd3d-proton at a pinned commit with `patches/vkd3d.patch`, cross-built with mingw-w64.
 - `wine`: does nothing when Proton is found. Without Proton, it builds a patched `wineserver` from the Wine source tag that matches `wine --version`. If the patch does not apply, it falls back to the system `wineserver`.
 - `prefix`: creates the Wine prefix in `local/prefix` if it is missing, then copies the D3D12, DXGI and d3dcompiler DLLs into it.
@@ -197,6 +209,9 @@ Use `balanced` or `quality` instead of `performance` if you prefer.
    - `~/.local/share/Steam/compatibilitytools.d/GE-Proton*`
    - `~/.local/share/Steam/steamapps/common/Proton - Experimental`
    - `~/.local/share/Steam/steamapps/common/Proton*`
+   - `~/.steam/root/compatibilitytools.d/GE-Proton*`
+   - `~/.steam/root/steamapps/common/Proton - Experimental`
+   - `~/.steam/root/steamapps/common/Proton*`
 3. Otherwise `wine` and `wineserver` from `PATH`.
 
 Notes:
@@ -205,6 +220,7 @@ Notes:
 - `USE_SYSTEM_WINE=1` in run.conf skips steps 1 and 2.
 - The scripts never download Proton. Install Proton - Experimental through Steam, or unpack GE-Proton into `~/.local/share/Steam/compatibilitytools.d/`.
 - The README recommends Proton over system Wine.
+- The bundled DXVK 3.1.1 requires Wine's Vulkan bridge to expose `VK_KHR_load_store_op_none`. Ubuntu 24.04's Wine 9.0 does not expose it, so use a recent Proton build or a newer Wine runtime that does.
 - With system Wine, `./setup.sh wine` builds the patched `wineserver`. `tools/play-wine.sh` bind-mounts it over `wineserver` inside the launcher's private mount namespace. If your system Wine changes version, the launcher asks you to run `./setup.sh wine` again.
 
 ## 10. GPU and system notes
@@ -227,6 +243,7 @@ These messages come from the scripts.
 - `deps/<name> has changes the patch does not`. Someone edited the checkout under `deps/`. Keep those edits with `tools/patch.sh <name>`, or throw them away with `rm -rf deps/<name>` and run the step again.
 - `<url> is not the file expected`. A download failed its SHA-256 check. Run the step again. If it fails the same way, the upstream file no longer matches the hash pinned in `setup.sh`.
 - `amdxc64.dll comes from proton`. See step 8.
+- `DXVK: No adapters found` with `khrLoadStoreOpNone`. The active Wine Vulkan bridge does not expose an extension required by DXVK 3.1.1. Use a recent Proton build; confirm the `Runtime:` line names Proton instead of `/usr/bin/wine`.
 - `not enough free memory: <N> MiB available` (shaders, warm). See step 10.
 - `the system wine changed: run <repo>/setup.sh wine` (tools/play-wine.sh). Run `./setup.sh wine`.
 - Low FPS. Check that the `Runtime:` line names Proton, that the binary is the release build, that Resizable BAR is on, and that the shaders were translated with the same settings you play with.

@@ -11,7 +11,7 @@ Full steps for Debian/Ubuntu, Fedora and Arch: [docs/INSTALL-linux.md](docs/INST
 ```sh
 ./setup.sh                                  # SDK, DLLs, patched Mesa and vkd3d-proton, prefix, victory.exe
 ./setup.sh fsr4                             # optional: the PC FidelityFX upscaler
-echo 'GAME=/path/to/your/dump' > run.conf   # folder with game_scarlett_master.exe and shaders.rpf
+echo 'GAME="/path/to/The Game Folder"' > run.conf   # contains a Game EXE and shaders.rpf
 ./run.sh shaders                            # translate the shaders once, before the first play
 ./play.sh                                   # play with the recommended settings
 ./run.sh warm                               # after the first session: prepare the recorded pipelines
@@ -19,12 +19,36 @@ echo 'GAME=/path/to/your/dump' > run.conf   # folder with game_scarlett_master.e
 
 Requirements:
 - An AMD GPU (RDNA 2 or newer) with **Resizable BAR** on. NVIDIA is not supported: the shared memory depends on `patches/mesa.patch`.
-- Proton (Proton - Experimental, GE-Proton or proton-cachyos). System Wine works as a fallback (`USE_SYSTEM_WINE=1`).
+- A recent Proton (Proton - Experimental, GE-Proton or proton-cachyos). The bundled DXVK 3.1.1 needs `VK_KHR_load_store_op_none` exposed by Wine's Vulkan bridge; Ubuntu 24.04's Wine 9.0 does not provide it.
 - 16 GB of VRAM and 32 GB of RAM recommended.
 
 ## Playing
 
 `./play.sh` is `./run.sh play` with the settings measured best: the Series S profile, the PC's FidelityFX upscaler, write-combined title memory in VRAM, a 30 fps cap, a borderless window and mouse look. `./play.sh --help` lists each setting with its reason. Any `VAR=value` argument overrides one; plain `./run.sh play` uses the runtime's own defaults.
+
+The monitored run used GE-Proton 11-15. If Proton auto-detection does not select that install, set it once in `run.conf`:
+
+```sh
+PROTON="$HOME/.steam/debian-installation/compatibilitytools.d/GE-Proton11-15-x86_64"
+```
+
+`play.sh` supplied these launcher arguments for the run:
+
+```sh
+./play.sh \
+  CONSOLE=series-s \
+  VICTORY_FIDELITYFX_HOST=1 \
+  VICTORY_UNIFIED_VRAM_MB=10240 \
+  VICTORY_PHYSICAL_TO_CARD=1 \
+  VICTORY_EARLY_ALL=1 \
+  VICTORY_FRAME_INTERVAL_MS=33 \
+  VICTORY_WINDOW=borderless \
+  VICTORY_KBM_PC=1 \
+  VICTORY_NATIVE_INPUT=0 \
+  VICTORY_ONE_PAD=1
+```
+
+The game process receives `run <Game EXE> --execute --console series-s`. The 33 ms interval is a frame-rate cap, not a guarantee of 30 FPS.
 
 On a 2560x1440 screen there are two working choices:
 
@@ -44,6 +68,21 @@ Ryzen 7 5800X3D, Radeon RX 6900 XT 16 GB on PCIe 3.0 x16 with Resizable BAR, Mes
 | Series X, 2560x1440 upscaled vs native | 55.1 vs 55.3 ms | an earlier build; card time does not follow the pixel count |
 
 On this card the frame waits on memory traffic over PCIe, not on pixels; the console profile matters more than the resolution.
+
+### Experimental NVIDIA check (not a supported target)
+
+Tested on the RTX 3060 Laptop GPU (6 GiB) with GE-Proton 11-15. This used the NVIDIA ICD at 1920x1080, Series S, no host FidelityFX or AMD unified-memory path, bulk pipeline preparation disabled, and uncapped frame timing:
+
+```sh
+./run.sh play \
+  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
+  VICTORY_D3D12_ADAPTER=NVIDIA \
+  CONSOLE=series-s VICTORY_OUTPUT=1920x1080 \
+  VICTORY_FIDELITYFX_HOST=0 VICTORY_UNIFIED_VRAM=0 VICTORY_PHYSICAL_TO_CARD=0 \
+  VICTORY_PREPARE_PIPELINES=0 VICTORY_EARLY_ALL=0 VICTORY_FRAME_INTERVAL_MS=0
+```
+
+This short run did **not** establish a steady 30 FPS. The frame logger initially showed low-load intervals around 1.2–2.1 ms p50, then a later 5-second window reached 6.0 ms p50, 18.6 ms p90, 110.1 ms p99, with a 17,990 ms maximum; the final two reported frames took 16,111 and 17,301 ms. NVIDIA memory use reached 5.7 of 6 GiB and GPU temperature peaked at 87°C. The scene was not verified as representative gameplay, so the early low medians are not a gameplay benchmark; the cause of the long stalls was not isolated.
 
 ## Controls
 

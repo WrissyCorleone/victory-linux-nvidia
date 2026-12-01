@@ -13,3 +13,35 @@ index 08b9e266..2041ac09 100644
              {
                  VkDeviceSize useable_size =
                      device->device_info.descriptor_heap_properties.maxResourceHeapSize -
+diff --git a/libs/vkd3d-common/platform.c b/libs/vkd3d-common/platform.c
+--- a/libs/vkd3d-common/platform.c
++++ b/libs/vkd3d-common/platform.c
+@@ -301,5 +301,5 @@
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"..\\..\\..\\Engine\\Binaries\\Win64\\CrashReportClient.exe", PATHCCH_NONE)))
++            L"..\\..\\..\\Engine\\Binaries\\Win64\\CrashReportClient.exe", 0)))
+         return VKD3D_APPLICATION_ENGINE_CLASS_UNKNOWN;
+     if ((engine_class = get_engine_version_from_exe(path, major, minor, patch, false)))
+         return engine_class;
+@@ -307,5 +307,5 @@
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"..\\..\\..\\Engine\\Binaries\\Win64\\UnrealCEFSubProcess.exe", PATHCCH_NONE)))
++            L"..\\..\\..\\Engine\\Binaries\\Win64\\UnrealCEFSubProcess.exe", 0)))
+         return VKD3D_APPLICATION_ENGINE_CLASS_UNKNOWN;
+     if ((engine_class = get_engine_version_from_exe(path, major, minor, patch, false)))
+         return engine_class;
+@@ -337,6 +337,6 @@
+     /* This file specifically seems to exist as top-level asset file.
+      * An earlier attempt was made to check for CAPCOM CompanyName,
+      * but some games do not have that. This check seems more robust overall. */
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"re_chunk_000.pak", PATHCCH_NONE)))
++            L"re_chunk_000.pak", 0)))
+         return engine_class;
+@@ -348,5 +348,5 @@
+      * As a last ditch effort, try to see if Content/Paks folder exists.
+      * This one seems to be rather universal. */
+     if (FAILED(PathCchCombineEx(path, ARRAY_SIZE(path), exe_path,
+-            L"..\\..\\Content\\Paks", PATHCCH_NONE)))
++            L"..\\..\\Content\\Paks", 0)))
+         return VKD3D_APPLICATION_ENGINE_CLASS_UNKNOWN;

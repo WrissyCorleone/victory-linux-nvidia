@@ -68,6 +68,7 @@ step_tools() {
     command -v wine >/dev/null || missing+=(wine)
   fi
   if (( ${#missing[@]} )); then echo "install first: ${missing[*]}"; exit 1; fi
+  require_clang_cl
   if ! "$deps/venv/bin/python3" -c "import mesonbuild, mako, yaml, packaging" 2>/dev/null; then
     python3 -m venv "$deps/venv"
     "$deps/venv/bin/pip" install -q --disable-pip-version-check meson mako pyyaml packaging
@@ -104,7 +105,7 @@ step_mesa() {
     logged mesa meson setup "$b" "$deps/mesa" --prefix "$deps/mesa-inst" --buildtype release -Db_ndebug=true \
       -Dvulkan-drivers=amd -Dgallium-drivers= -Dplatforms=x11,wayland -Dllvm=disabled \
       -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dglx=disabled -Degl=disabled \
-      -Dvideo-codecs= -Dvulkan-layers= -Dtools=
+      -Dvideo-codecs= -Dvulkan-layers= -Dtools= -Dallow-fallback-for=libdrm,perfetto
   fi
   echo "building mesa"
   logged mesa meson install -C "$b"
