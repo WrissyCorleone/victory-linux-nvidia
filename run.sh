@@ -79,6 +79,43 @@ if [ -f "$root/run.conf" ]; then
   set +a
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+set_winmm_override() {
+  local value=$1 entry names rest=""
+  local -a entries
+  IFS=';' read -r -a entries <<< "${WINEDLLOVERRIDES:-}"
+  for entry in "${entries[@]}"; do
+    names=${entry%%=*}
+    if [[ ",$names," == *",winmm,"* ]]; then continue; fi
+    [ -n "$entry" ] && rest="${rest:+$rest;}$entry"
+  done
+  export WINEDLLOVERRIDES="winmm=$value${rest:+;$rest}"
+}
+case "${VICTORY_OPTISCALER:-0}" in
+  0)
+    set_winmm_override b
+    ;;
+  1)
+    if [ "$mode" != play ]; then
+      echo "VICTORY_OPTISCALER=1 is only supported with ./run.sh play"
+      exit 1
+    fi
+    if [ ! -f "$root/deps/fsr4/amd_fidelityfx_upscaler_dx12.dll" ]; then
+      echo "run ./setup.sh fsr4 and ./setup.sh optiscaler before enabling OptiScaler"
+      exit 1
+    fi
+    if [ ! -f "$(dirname "$exe")/winmm.dll" ] || [ ! -f "$(dirname "$exe")/OptiScaler.ini" ]; then
+      echo "run ./setup.sh optiscaler before enabling OptiScaler"
+      exit 1
+    fi
+    export VICTORY_FIDELITYFX_HOST=1
+    set_winmm_override n,b
+    echo "OptiScaler enabled: DLSS upscaling; frame generation disabled"
+    ;;
+  *)
+    echo "VICTORY_OPTISCALER must be 0 or 1"
+    exit 1
+    ;;
+esac
 # Keep the host D3D12 device on the NVIDIA adapter selected by the Vulkan ICD.
 case "${VK_DRIVER_FILES:-}" in
   *[Nn][Vv][Ii][Dd][Ii][Aa]*)

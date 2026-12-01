@@ -19,6 +19,7 @@ if [ "${USE_SYSTEM_WINE:-0}" != 1 ]; then
   else
     for cand in \
       /usr/share/steam/compatibilitytools.d/proton-cachyos-slr \
+      "$HOME/.steam/debian-installation/compatibilitytools.d"/GE-Proton* \
       "$HOME/.local/share/Steam/compatibilitytools.d"/GE-Proton* \
       "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" \
       "$HOME/.local/share/Steam/steamapps/common"/Proton* \

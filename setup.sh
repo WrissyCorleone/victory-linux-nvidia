@@ -13,6 +13,7 @@ DXVK=(https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-3.1.1.tar.
 D3DCOMPILER=(https://raw.githubusercontent.com/mozilla/fxc2/9aba9b11079303d5577e0e3eb455f4d00f3b5946/dll/d3dcompiler_47.dll 4432bbd1a390874f3f0a503d45cc48d346abc3a8c0213c289f4b615bf0ee84f3)
 FSR4=(https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace)
 FSR4_DRIVER=(https://loathingKernel.github.io/proton-upscalers/amdxcffx64_v4.1.1_398EA93C15D554EFB7ECE1F4CD057554.xz 4e7dc37aebea3a90e3d3cc43e24cb2b54176b2535315f20dbe63b3b7cfc56b1e)
+OPTISCALER=(https://github.com/optiscaler/OptiScaler/releases/download/v0.9.5/Optiscaler_0.9.5-final.20261116.7z 77e3ed76bed04e1fb32bacb5a72799ff172f3da22ed5231c0cf3e84fe6761662)
 
 logged() {
   local log=$deps/$1.log
@@ -179,7 +180,7 @@ step_victory() {
 }
 
 step_fsr4() {
-  local bridge=${PROTON:+$PROTON/files/lib/wine/x86_64-windows/amdxc64.dll}
+  local bridge=${PROTON_DIR:+$PROTON_DIR/files/lib/wine/x86_64-windows/amdxc64.dll}
   local proton
   for proton in "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental" "$HOME"/.local/share/Steam/steamapps/common/Proton*; do
     if [ -n "$bridge" ]; then break; fi
@@ -198,13 +199,104 @@ step_fsr4() {
   if [ -d "$sys" ]; then install -m 644 "$deps/fsr4/system32"/*.dll "$sys/"; fi
 }
 
+step_optiscaler() {
+  local archive="$deps/optiscaler/Optiscaler_0.9.5-final.20261116.7z"
+  local stage="$deps/optiscaler/stage"
+  local exe exe_dir file rel
+  if ! command -v 7z >/dev/null; then
+    echo "install first: 7z (needed to extract OptiScaler)"
+    exit 1
+  fi
+  if [ ! -f "$deps/fsr4/amd_fidelityfx_upscaler_dx12.dll" ]; then
+    echo "run ./setup.sh fsr4 first; OptiScaler needs the host FFX input provider"
+    exit 1
+  fi
+  if [ -n "${EXE:-}" ]; then
+    exe=$EXE
+  elif [ -f "$root/target/x86_64-pc-windows-msvc/release/victory.exe" ]; then
+    exe="$root/target/x86_64-pc-windows-msvc/release/victory.exe"
+  elif [ -f "$root/target/x86_64-pc-windows-msvc/diag/victory.exe" ]; then
+    exe="$root/target/x86_64-pc-windows-msvc/diag/victory.exe"
+  else
+    echo "build the project before installing OptiScaler (run ./setup.sh)"
+    exit 1
+  fi
+  if [ ! -f "$exe" ]; then
+    echo "the configured launcher executable does not exist"
+    exit 1
+  fi
+  exe_dir=$(dirname "$exe")
+  if ! git -C "$root" check-ignore -q --no-index "$exe_dir/winmm.dll"; then
+    echo "refusing to install OptiScaler outside the ignored launcher build directory"
+    exit 1
+  fi
+  if [ -e "$exe_dir/winmm.dll" ] || [ -e "$exe_dir/OptiScaler.ini" ]; then
+    echo "OptiScaler files already exist beside the launcher; refusing to overwrite them"
+    exit 1
+  fi
+
+  fetch "${OPTISCALER[@]}" "$archive"
+  mkdir -p "$stage"
+  7z x -y -o"$stage" "$archive" >/dev/null
+  mv "$stage/OptiScaler.dll" "$stage/winmm.dll"
+  rm -f "$stage/setup_linux.sh" "$stage/setup_windows.bat" \
+    "$stage/!! README_EXTRACT ALL FILES TO GAME FOLDER !!.txt"
+
+  python3 - "$stage/OptiScaler.ini" <<'PY'
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+updates = {
+    ("Upscalers", "Dx12Upscaler"): "dlss",
+    ("FrameGen", "Enabled"): "false",
+    ("FrameGen", "FGInput"): "nofg",
+    ("FrameGen", "FGOutput"): "nofg",
+    ("Inputs", "EnableFfxInputs"): "true",
+    ("Inputs", "UseFfxInputs"): "true",
+}
+section = ""
+seen = set()
+for index, line in enumerate(lines):
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        section = stripped[1:-1]
+        continue
+    if not stripped or stripped.startswith((";", "#")) or "=" not in line:
+        continue
+    key = line.split("=", 1)[0].strip()
+    setting = (section, key)
+    if setting in updates:
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        lines[index] = f"{key}={updates[setting]}{ending}"
+        seen.add(setting)
+
+missing = set(updates) - seen
+if missing:
+    raise SystemExit(f"OptiScaler config is missing expected settings: {sorted(missing)}")
+path.write_text("".join(lines), encoding="utf-8")
+PY
+
+  while IFS= read -r -d '' file; do
+    rel=${file#"$stage/"}
+    if [ -e "$exe_dir/$rel" ]; then
+      echo "OptiScaler install refused: an existing launcher file would be overwritten"
+      exit 1
+    fi
+  done < <(find "$stage" -type f -print0)
+  cp -a "$stage/." "$exe_dir/"
+  rm -rf -- "$stage"
+  echo "OptiScaler 0.9.5 installed beside the launcher; use VICTORY_OPTISCALER=1 to enable it"
+}
+
 mkdir -p "$deps"
 export PATH=$deps/venv/bin:$PATH
 step_tools
 if (( $# == 0 )); then set -- sdk dlls mesa vkd3d wine prefix victory; fi
 for step in "$@"; do
   case "$step" in
-    sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4) "step_$step";;
-    *) echo "usage: setup.sh [sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4]..."; exit 1;;
+    sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4|optiscaler) "step_$step";;
+    *) echo "usage: setup.sh [sdk|dlls|mesa|vkd3d|wine|prefix|victory|fsr4|optiscaler]..."; exit 1;;
   esac
 done

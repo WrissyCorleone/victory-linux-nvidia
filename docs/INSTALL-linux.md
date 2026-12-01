@@ -199,6 +199,18 @@ Use `balanced` or `quality` instead of `performance` if you prefer.
 
 `fsr4` downloads the FidelityFX 2.4.0 upscaler DLL and an AMD driver component. Both are checked against pinned hashes. It also needs `amdxc64.dll` from a Proton install. It looks in Steam's `steamapps/common`. To choose the Proton yourself, run `PROTON=<proton dir> ./setup.sh fsr4`. The launcher keeps frame generation off.
 
+### Experimental OptiScaler / DLSS test
+
+This is an experimental NVIDIA test, not a supported runtime configuration. After building VIctory and setting up FSR 4's host FFX provider, run:
+
+```sh
+./setup.sh optiscaler
+```
+
+The script downloads OptiScaler 0.9.5 from its official GitHub release, verifies the pinned SHA-256 digest, and installs the WinMM proxy and supporting files beside the VIctory launcher in ignored build output. It does not modify The Game Folder. Its INI selects DLSS Super Resolution, enables FFX input interception and keeps frame generation off.
+
+Toggle it for otherwise identical runs with `VICTORY_OPTISCALER=0` (baseline host FFX) or `VICTORY_OPTISCALER=1` (OptiScaler DLSS). The latter also turns on `VICTORY_FIDELITYFX_HOST` and sets the Wine WinMM override. Check `OptiScaler.log` and the overlay (`Insert`) during a gameplay run to confirm FFX interception and DLSS initialization; the launcher-only proxy smoke test does not exercise the upscaler dispatch. See the README's experimental NVIDIA section for matched benchmark commands.
+
 ## 9. Proton or system Wine
 
 `env.sh` chooses the runtime in this order:

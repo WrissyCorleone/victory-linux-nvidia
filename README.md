@@ -11,6 +11,7 @@ Full steps for Debian/Ubuntu, Fedora and Arch: [docs/INSTALL-linux.md](docs/INST
 ```sh
 ./setup.sh                                  # SDK, DLLs, patched Mesa and vkd3d-proton, prefix, victory.exe
 ./setup.sh fsr4                             # optional: the PC FidelityFX upscaler
+./setup.sh optiscaler                       # optional: isolated OptiScaler/DLSS test (after fsr4)
 echo 'GAME="/path/to/The Game Folder"' > run.conf   # contains a Game EXE and shaders.rpf
 ./run.sh shaders                            # translate the shaders once, before the first play
 ./play.sh                                   # play with the recommended settings
@@ -84,6 +85,32 @@ Tested on the RTX 3060 Laptop GPU (6 GiB) with GE-Proton 11-15. This used the NV
 
 This short run did **not** establish a steady 30 FPS. The frame logger initially showed low-load intervals around 1.2–2.1 ms p50, then a later 5-second window reached 6.0 ms p50, 18.6 ms p90, 110.1 ms p99, with a 17,990 ms maximum; the final two reported frames took 16,111 and 17,301 ms. NVIDIA memory use reached 5.7 of 6 GiB and GPU temperature peaked at 87°C. The scene was not verified as representative gameplay, so the early low medians are not a gameplay benchmark; the cause of the long stalls was not isolated.
 
+### Experimental OptiScaler DLSS toggle
+
+OptiScaler 0.9.5 can intercept the PC FidelityFX upscaler API used by this runtime and route it to DLSS. This is an experiment, not a supported NVIDIA path. Install the pinned, hash-verified release after `./setup.sh fsr4`. It places the proxy and its configuration beside the VIctory launcher in ignored build output; it does not modify The Game Folder or commit any OptiScaler files. The configuration forces DLSS Super Resolution and disables frame generation.
+
+Use the **same** scene and remaining settings for both runs. For the RTX 3060 test setup:
+
+```sh
+./run.sh play \
+  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
+  VICTORY_D3D12_ADAPTER=NVIDIA \
+  CONSOLE=series-s VICTORY_OUTPUT=1920x1080 \
+  VICTORY_FIDELITYFX_HOST=1 VICTORY_OPTISCALER=0 \
+  VICTORY_UNIFIED_VRAM=0 VICTORY_PHYSICAL_TO_CARD=0 \
+  VICTORY_PREPARE_PIPELINES=0 VICTORY_EARLY_ALL=0 VICTORY_FRAME_INTERVAL_MS=0
+
+./run.sh play \
+  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
+  VICTORY_D3D12_ADAPTER=NVIDIA \
+  CONSOLE=series-s VICTORY_OUTPUT=1920x1080 \
+  VICTORY_OPTISCALER=1 \
+  VICTORY_UNIFIED_VRAM=0 VICTORY_PHYSICAL_TO_CARD=0 \
+  VICTORY_PREPARE_PIPELINES=0 VICTORY_EARLY_ALL=0 VICTORY_FRAME_INTERVAL_MS=0
+```
+
+`VICTORY_OPTISCALER=0` forces Wine's built-in WinMM for the baseline; `=1` enables the native OptiScaler proxy and automatically enables the host FFX path. Frame generation remains off in both runs. Check `OptiScaler.log` beside the launcher for FFX input and DLSS initialization; `Insert` opens OptiScaler's overlay and `Page Up` toggles its performance statistics. A launcher-only smoke test confirmed the native proxy loads, but the FFX-to-DLSS dispatch still needs confirmation in a gameplay run. The 30 FPS target is not guaranteed by the frame cap or upscaler.
+
 ## Controls
 
 - `F3`: show or hide the VIctory panel. `Shift+F3`: full or compact panel. Held with `F3`: an arrow key moves the panel to that corner, `+` or `-` resizes it, `0` resets its size. Those keys do not reach the title while `F3` is held.
@@ -106,6 +133,7 @@ Put them in `run.conf` or on the command line (`./run.sh play KEY=VAL`, `./play.
 | `VICTORY_WINDOW` | framed | `borderless`: frameless window over the primary screen |
 | `VICTORY_FRAME_INTERVAL_MS` | `0` | frame cap in ms (`33`: 30 fps) |
 | `VICTORY_FIDELITYFX_HOST` | off | `1`: the PC's FidelityFX upscaler serves the title's (needs `./setup.sh fsr4`) |
+| `VICTORY_OPTISCALER` | `0` | `1`: experimental OptiScaler DLSS output on the NVIDIA test path (needs `./setup.sh fsr4` and `./setup.sh optiscaler`) |
 | `VICTORY_FSR_4K` | unset | `performance`, `balanced` or `quality`: FSR to 4K (needs `./setup.sh fsr4`) |
 | `VICTORY_UNIFIED_VRAM_MB` | `1024` | MiB of write-combined title memory in VRAM (`0`: no cap; `./play.sh`: `10240`) |
 | `VICTORY_PHYSICAL_TO_CARD` | off | `1`: the pool of physical pages the title maps only for the card moves to VRAM (`./play.sh`: on; −1.8 ms a frame measured) |
