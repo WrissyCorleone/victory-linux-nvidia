@@ -27,6 +27,21 @@ Requirements:
 
 `./play.sh` is `./run.sh play` with the settings measured best: the Series S profile, the PC's FidelityFX upscaler, write-combined title memory in VRAM, a 30 fps cap, a borderless window and mouse look. `./play.sh --help` lists each setting with its reason. Any `VAR=value` argument overrides one; plain `./run.sh play` uses the runtime's own defaults.
 
+For a lower-resolution, longer-startup test, use:
+
+```sh
+./play.sh --low-vram
+```
+
+This prepares recorded pipelines with `./run.sh warm` before launching Series S
+at 1280x720 output, using the existing 2/3 FidelityFX scale and legacy UI
+layout. That is approximately 853x480 internal rendering. It reduces
+resolution-dependent render and output buffers, but does not reduce the title's
+texture or general memory allocations. Pipeline preparation can reduce
+shader-creation hitches; the longer startup does not itself make the running
+game use less VRAM or guarantee 30 fps. The regular `./play.sh` profile remains
+unchanged. Explicit `VAR=value` arguments override this test profile.
+
 The monitored run used GE-Proton 11-15. If Proton auto-detection does not select that install, set it once in `run.conf`:
 
 ```sh
@@ -84,6 +99,19 @@ Tested on the RTX 3060 Laptop GPU (6 GiB) with GE-Proton 11-15. This used the NV
 ```
 
 This short run did **not** establish a steady 30 FPS. The frame logger initially showed low-load intervals around 1.2–2.1 ms p50, then a later 5-second window reached 6.0 ms p50, 18.6 ms p90, 110.1 ms p99, with a 17,990 ms maximum; the final two reported frames took 16,111 and 17,301 ms. NVIDIA memory use reached 5.7 of 6 GiB and GPU temperature peaked at 87°C. The scene was not verified as representative gameplay, so the early low medians are not a gameplay benchmark; the cause of the long stalls was not isolated.
+
+### Best recorded long run: 720p with pipeline warm-up (2026-12-01)
+
+The latest `./play.sh --low-vram` session is the best test run recorded so far. It warmed the recorded pipeline set before launching the Series S profile at 1280x720 output, the existing 2/3 FidelityFX scale, legacy UI layout, and 33 ms frame cap. The warm-up loaded about 84,230 pipelines; the runtime later reported 84,321 loaded and 161 newly made.
+
+| Measurement | Result |
+|---|---|
+| Runtime | About 76 minutes; process ended with status 5 |
+| Final reported frame-time window | p50 190.1 ms, p90 200.6 ms, p99 212.6 ms (about 5.3 FPS by p50) |
+| Last-minute p50 range | 172.8–221.6 ms (about 4.5–5.8 FPS) |
+| Adapter actually selected | Radeon 680M on RADV 26.3.1 (vendor `0x1002`, device `0x1681`); the log labels it `NVIDIA-0` |
+
+The initial loading sample briefly reported 33 ms p50; sustained later frames were much slower, so that startup sample is not a 30 FPS gameplay result. The saved output did not identify why the process ended with status 5. This run did not use the RTX 3060, and there is no matched 1080p run on the same adapter, so it does not establish NVIDIA VRAM savings or prove that 720p improved performance. Pipeline warm-up prepares known pipelines and may avoid shader-creation hitches; it does not by itself reduce the title's steady-state memory use. The 30 FPS cap remains a target, not an achieved rate.
 
 ### Experimental OptiScaler DLSS toggle
 

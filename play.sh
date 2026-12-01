@@ -15,13 +15,14 @@ settings=(
 )
 usage() {
   cat <<'EOF'
-Usage: ./play.sh [-h | --help] [VAR=value ...]
+Usage: ./play.sh [--low-vram] [-h | --help] [VAR=value ...]
 
 Starts the title with ./run.sh play and the settings below. Each VAR=value
 argument is passed on after them, so it overrides a setting or adds one.
 run.conf is read as for ./run.sh; the arguments win over it.
 
 Options:
+  --low-vram    warm recorded pipelines, then use Series S at 1280x720
   -h, --help    print this help and exit
 
 Settings:
@@ -62,11 +63,23 @@ The first start after a new build or driver checks the shader translations
 and makes the pipelines again (a few minutes) before the menus.
 EOF
 }
+low_vram=0
+overrides=()
 for a in "$@"; do
   case "$a" in
     -h|--help) usage; exit 0;;
-    *=*) ;;
-    *) echo "play.sh: not VAR=value: $a (./play.sh --help)" >&2; exit 2;;
+    --low-vram) low_vram=1;;
+    *=*) overrides+=("$a");;
+    *) echo "play.sh: not --low-vram or VAR=value: $a (./play.sh --help)" >&2; exit 2;;
   esac
 done
-exec "$root/run.sh" play "${settings[@]%%|*}" "$@"
+profile=("${settings[@]%%|*}")
+if (( low_vram )); then
+  low_vram_settings=(VICTORY_OUTPUT=1280x720 VICTORY_LEGACY_UI=1)
+  if ! "$root/run.sh" warm "${profile[@]}" "${low_vram_settings[@]}" "${overrides[@]}"; then
+    echo "play.sh: pipeline warm-up failed; not starting the game" >&2
+    exit 1
+  fi
+  exec "$root/run.sh" play "${profile[@]}" "${low_vram_settings[@]}" "${overrides[@]}"
+fi
+exec "$root/run.sh" play "${profile[@]}" "${overrides[@]}"
