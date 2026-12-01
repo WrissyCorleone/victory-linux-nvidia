@@ -15,7 +15,7 @@ settings=(
 )
 usage() {
   cat <<'EOF'
-Usage: ./play.sh [--low-vram] [-h | --help] [VAR=value ...]
+Usage: ./play.sh [--low-vram] [--resolution=WIDTHxHEIGHT] [-h | --help] [VAR=value ...]
 
 Starts the title with ./run.sh play and the settings below. Each VAR=value
 argument is passed on after them, so it overrides a setting or adds one.
@@ -23,6 +23,9 @@ run.conf is read as for ./run.sh; the arguments win over it.
 
 Options:
   --low-vram    warm recorded pipelines, then use Series S at 1280x720
+  --resolution=SIZE
+                set output size: 1280x720, 1664x936, 1920x1080,
+                2560x1440, or 3840x2160 (overrides --low-vram's 720p)
   -h, --help    print this help and exit
 
 Settings:
@@ -34,6 +37,7 @@ EOF
   VICTORY_FIDELITYFX_HOST needs ./setup.sh fsr4 once (FSR 3.1 before RDNA 4,
   FSR 4.1 on RDNA 4); without it the console's upscaler runs translated.
   VICTORY_UNIFIED_VRAM_MB is sized for a 16 GB card; give less on smaller ones.
+  Frame generation is not supported by this runtime; it remains disabled.
 
 On by default in the runtime; =0 turns each off:
   VICTORY_QUAD_BRANCHES           quad-wide pixel shader branches under WQM
@@ -56,6 +60,9 @@ Frame times: RX 6900 XT, PCIe 3.0, Ryzen 7 5800X3D, open world.
 
 Examples:
   ./play.sh                               play with the settings above
+  ./play.sh --low-vram --resolution=1664x936
+                                          warm pipelines, then play at 936p
+  ./play.sh --resolution=1920x1080       choose 1080p output
   ./play.sh VICTORY_FRAME_INTERVAL_MS=0   uncapped
   ./play.sh VICTORY_WINDOW=               framed window
 
@@ -64,22 +71,38 @@ and makes the pipelines again (a few minutes) before the menus.
 EOF
 }
 low_vram=0
+resolution=
 overrides=()
 for a in "$@"; do
   case "$a" in
     -h|--help) usage; exit 0;;
     --low-vram) low_vram=1;;
+    --resolution=*)
+      resolution=${a#*=}
+      case "$resolution" in
+        1280x720|1664x936|1920x1080|2560x1440|3840x2160) ;;
+        *)
+          echo "play.sh: unsupported resolution: $resolution (./play.sh --help)" >&2
+          exit 2
+          ;;
+      esac
+      ;;
     *=*) overrides+=("$a");;
-    *) echo "play.sh: not --low-vram or VAR=value: $a (./play.sh --help)" >&2; exit 2;;
+    *) echo "play.sh: not an option or VAR=value: $a (./play.sh --help)" >&2; exit 2;;
   esac
 done
 profile=("${settings[@]%%|*}")
 if (( low_vram )); then
-  low_vram_settings=(VICTORY_OUTPUT=1280x720 VICTORY_LEGACY_UI=1)
-  if ! "$root/run.sh" warm "${profile[@]}" "${low_vram_settings[@]}" "${overrides[@]}"; then
+  profile+=(VICTORY_OUTPUT=1280x720 VICTORY_LEGACY_UI=1)
+fi
+if [[ -n "$resolution" ]]; then
+  profile+=("VICTORY_OUTPUT=$resolution")
+fi
+if (( low_vram )); then
+  if ! "$root/run.sh" warm "${profile[@]}" "${overrides[@]}"; then
     echo "play.sh: pipeline warm-up failed; not starting the game" >&2
     exit 1
   fi
-  exec "$root/run.sh" play "${profile[@]}" "${low_vram_settings[@]}" "${overrides[@]}"
+  exec "$root/run.sh" play "${profile[@]}" "${overrides[@]}"
 fi
 exec "$root/run.sh" play "${profile[@]}" "${overrides[@]}"

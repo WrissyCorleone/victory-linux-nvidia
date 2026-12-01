@@ -27,20 +27,33 @@ Requirements:
 
 `./play.sh` is `./run.sh play` with the settings measured best: the Series S profile, the PC's FidelityFX upscaler, write-combined title memory in VRAM, a 30 fps cap, a borderless window and mouse look. `./play.sh --help` lists each setting with its reason. Any `VAR=value` argument overrides one; plain `./run.sh play` uses the runtime's own defaults.
 
-For a lower-resolution, longer-startup test, use:
+Select a supported output resolution directly, or combine it with the lower-
+resolution warm-up profile:
 
 ```sh
-./play.sh --low-vram
+./play.sh --resolution=1920x1080
+./play.sh --low-vram --resolution=1664x936
 ```
 
-This prepares recorded pipelines with `./run.sh warm` before launching Series S
-at 1280x720 output, using the existing 2/3 FidelityFX scale and legacy UI
-layout. That is approximately 853x480 internal rendering. It reduces
-resolution-dependent render and output buffers, but does not reduce the title's
-texture or general memory allocations. Pipeline preparation can reduce
-shader-creation hitches; the longer startup does not itself make the running
-game use less VRAM or guarantee 30 fps. The regular `./play.sh` profile remains
-unchanged. Explicit `VAR=value` arguments override this test profile.
+`--low-vram` warms recorded pipelines before launch and defaults to 1280x720
+output with the existing Series S 2/3 FidelityFX scale and legacy UI layout
+(approximately 853x480 internal rendering). `--resolution=...` accepts the
+title's listed modes: 1280x720, 1664x936, 1920x1080, 2560x1440 and 3840x2160.
+Use `VICTORY_LEGACY_UI=1` as needed for a larger output; Series S at 2560x1440
+is known not to load. Lower output resolutions reduce resolution-dependent
+render and output buffers, not the title's texture or general memory
+allocations. Pipeline preparation may reduce shader-creation hitches, but
+doesn't itself reduce steady-state memory use or guarantee 30 fps. The regular
+`./play.sh` profile remains unchanged. Explicit `VAR=value` arguments override
+these profile settings.
+
+Frame generation is not currently supported: the FidelityFX integration
+provides upscaling only and refuses frame-generation effects. The launcher
+clears inherited frame-generation environment settings, and the OptiScaler
+preset also keeps it off. Enabling it requires implementing and validating
+frame-generation support in the runtime first. The 33 ms frame interval caps
+native rendered frames; it does not synthesize frames or guarantee a true
+30 FPS.
 
 The monitored run used GE-Proton 11-15. If Proton auto-detection does not select that install, set it once in `run.conf`:
 
